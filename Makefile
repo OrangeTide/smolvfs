@@ -112,7 +112,7 @@ test_cas: test_cas.o cas-pack.o cas.o cas-codec.o $(MINIZ_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
 test_vfs: test_vfs.o vfs.o
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS) -lm
-test_cas_tree: test_cas_tree.o cas-tree.o cas-gc.o cas-pack.o cas.o cas-codec.o cas-imageset.o $(MINIZ_OBJS)
+test_cas_tree: test_cas_tree.o cas-tree.o cas-gc.o cas-pack.o cas.o cas-codec.o cas-imageset.o cas-sign.o $(SIGN_OBJS) $(MINIZ_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
 test_vfs_snap: test_vfs_snap.o vfs-snap.o vfs.o cas-tree.o cas-pack.o cas.o cas-codec.o cas-imageset.o $(MINIZ_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS) -lm

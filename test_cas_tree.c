@@ -7,6 +7,7 @@
 #include "cas-tree.h"
 #include "cas-pack.h"
 #include "cas-codec.h"
+#include "cas-sign.h"
 #include "test.h"
 
 #include <stdlib.h>
@@ -1256,6 +1257,87 @@ test_gc_corruption_still_errors(void)
     int removed = 0;
 
     ASSERT_INT_EQ(cas_tree_gc(ct, 0, NULL, NULL, &removed), CAS_ETYPE);
+
+    cas_tree_free(ct);
+    cas_free(store);
+}
+
+/* A topic head ref names a signed version record, not a tree.  Collection
+ * must walk the record to the root it publishes and keep both, rather than
+ * mistaking the foreign type for corruption and aborting. */
+static void
+test_gc_walks_version_record(void)
+{
+    if (!cas_sign_available())
+        return;
+
+    struct cas *store = make_store("gc_vrec");
+    struct cas_tree *ct = cas_tree_new(store);
+
+    /* a one-file root tree, published by the record */
+    char blob_hash[CAS_HASH_HEX + 1];
+
+    ASSERT_INT_EQ(cas_put(store, "payload", 7, blob_hash), CAS_OK);
+
+    struct cas_tree_dir dir;
+
+    cas_tree_dir_init(&dir);
+
+    struct cas_tree_entry e = { .mode = 0100644 };
+
+    memcpy(e.hash, blob_hash, CAS_HASH_HEX + 1);
+    strcpy(e.name, "file");
+    ASSERT_INT_EQ(cas_tree_dir_add(&dir, &e), CAS_OK);
+
+    char root_hash[CAS_HASH_HEX + 1];
+
+    ASSERT_INT_EQ(cas_tree_store(ct, &dir, root_hash), CAS_OK);
+    cas_tree_dir_free(&dir);
+
+    /* a signed version record naming that root, stored as an object */
+    unsigned char seed[CAS_SIGN_SEED_LEN] = { 0x5a };
+    unsigned char sk[CAS_SIGN_SECKEY_LEN], pk[CAS_SIGN_PUBKEY_LEN];
+
+    ASSERT_INT_EQ(cas_sign_key_pair(sk, pk, seed), CAS_OK);
+
+    struct cas_vrec v;
+
+    memset(&v, 0, sizeof(v));
+    memcpy(v.pubkey, pk, CAS_SIGN_PUBKEY_LEN);
+    v.seq = 0;
+    v.timestamp = 0;
+    strcpy(v.root, root_hash);
+    v.prev[0] = '\0';
+
+    unsigned char rec[CAS_VREC_LEN];
+
+    ASSERT_INT_EQ(cas_vrec_encode(&v, sk, rec), CAS_OK);
+
+    char vhash[CAS_HASH_HEX + 1];
+
+    ASSERT_INT_EQ(cas_put_object(store, CAS_VREC_TYPE, rec,
+                                 CAS_VREC_LEN, vhash), CAS_OK);
+
+    /* a ref pointing at the record, as cas_topic_publish would leave it */
+    ASSERT_INT_EQ(cas_tree_ref_commit(ct, "topic", vhash, "pub"), CAS_OK);
+
+    /* an unreachable object, so the sweep has something to do */
+    char junk_hash[CAS_HASH_HEX + 1];
+
+    ASSERT_INT_EQ(cas_put(store, "junk", 4, junk_hash), CAS_OK);
+
+    int removed = 0;
+
+    /* Before the fix this returned CAS_ETYPE and swept nothing. */
+    ASSERT_INT_EQ(cas_tree_gc(ct, 0, NULL, NULL, &removed), CAS_OK);
+
+    /* the record, the root it names, and that root's blob are all kept */
+    ASSERT(cas_exists(store, vhash));
+    ASSERT(cas_exists(store, root_hash));
+    ASSERT(cas_exists(store, blob_hash));
+    /* the unreachable object is gone */
+    ASSERT(!cas_exists(store, junk_hash));
+    ASSERT(removed >= 1);
 
     cas_tree_free(ct);
     cas_free(store);
@@ -2703,6 +2785,7 @@ main(void)
     RUN(test_prune_gc_reclaims);
     RUN(test_gc_sparse_boundary);
     RUN(test_gc_corruption_still_errors);
+    RUN(test_gc_walks_version_record);
     RUN(test_ref_invalid_name);
     RUN(test_ref_invalid_hash);
     RUN(test_log_truncated);

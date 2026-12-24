@@ -1807,7 +1807,15 @@ cas_tree_gc(struct cas_tree *ct, time_t grace, cas_tree_gc_fn fn,
 ```
 
 Remove unreachable objects older than `grace` seconds.  The mark phase
-walks all refs and all log entries (preserving historical snapshots).
+walks all refs and all log entries (preserving historical snapshots).  A
+ref or log entry may name a tree, an imageset, or a signed version record
+(`cas-sign.h`); the mark phase follows each to the objects it keeps
+reachable.  For a version record it walks the chain of predecessors and
+keeps every record and the root each one published, reading the record's
+references without a signature check so collection does not depend on a
+signing backend.  A root that names an object of a type the mark phase
+does not understand is a hard error: collection aborts rather than risk
+sweeping objects it cannot prove unreachable.
 The sweep phase checks each unreachable object's mtime and only deletes
 it if the object is at least `grace` seconds old.  Pass 0 to skip the
 grace period and delete all unreachable objects immediately.

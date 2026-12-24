@@ -225,6 +225,24 @@ cas_vrec_decode(const unsigned char *buf, size_t len,
 }
 
 int
+cas_vrec_refs(const unsigned char *buf, size_t len,
+              char root_out[CAS_HASH_HEX + 1],
+              char prev_out[CAS_HASH_HEX + 1])
+{
+    if (!buf || !root_out || !prev_out || len != CAS_VREC_LEN)
+        return CAS_SIGN_EBADFORM;
+    if (memcmp(buf + VREC_OFF_MAGIC, VREC_MAGIC, VREC_MAGIC_LEN) != 0)
+        return CAS_SIGN_EBADFORM;
+
+    cas_hex_encode(buf + VREC_OFF_ROOT, CAS_HASH_LEN, root_out);
+    if (memcmp(buf + VREC_OFF_PREV, vrec_zero, CAS_HASH_LEN) == 0)
+        prev_out[0] = '\0';
+    else
+        cas_hex_encode(buf + VREC_OFF_PREV, CAS_HASH_LEN, prev_out);
+    return CAS_OK;
+}
+
+int
 cas_vrec_address(const unsigned char rec[CAS_VREC_LEN], char *hash_out)
 {
     if (!rec || !hash_out)

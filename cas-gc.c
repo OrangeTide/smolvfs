@@ -5,6 +5,7 @@
 #include "cas-tree.h"
 #include "cas-pack.h"
 #include "cas-imageset.h"
+#include "cas-sign.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,6 +67,10 @@ static int
 mark_tree(struct cas_tree *ct, struct hash_set *reachable,
           const char *tree_hash);
 
+static int
+mark_vchain(struct cas_tree *ct, struct hash_set *reachable,
+            const char *head_addr);
+
 /* Mark every hash an imageset names. Variant root trees are walked
  * recursively; a run-configuration blob is a leaf, so it is only added to
  * the set. */
@@ -126,6 +131,10 @@ mark_tree(struct cas_tree *ct, struct hash_set *reachable,
             cas_close(&cf);
             return mc.rc != CAS_OK ? mc.rc : rc;
         }
+        if (strcmp(type, CAS_VREC_TYPE) == 0) {
+            cas_close(&cf);
+            return mark_vchain(ct, reachable, tree_hash);
+        }
         cas_close(&cf);
         return CAS_ETYPE;
     }
@@ -151,6 +160,63 @@ mark_tree(struct cas_tree *ct, struct hash_set *reachable,
     }
 
     cas_tree_dir_free(&dir);
+    return CAS_OK;
+}
+
+/* A topic head names a signed version record (cas-sign.h), not a tree.
+ * Walk the record and its predecessors, marking each record and the root
+ * tree it publishes, so a topic's whole history stays reachable. The record
+ * addresses alone keep the chain; cas_vrec_refs reads the root and prev
+ * addresses without a signature check, so collection keeps what a ref points
+ * to whether or not a signing backend is compiled in and whether or not the
+ * record still verifies. A missing predecessor is a partial-history boundary,
+ * not an error, the same as a pruned tree. */
+static int
+mark_vchain(struct cas_tree *ct, struct hash_set *reachable,
+            const char *head_addr)
+{
+    char cur[CAS_HASH_HEX + 1];
+    int first = 1;
+
+    snprintf(cur, sizeof(cur), "%s", head_addr);
+
+    while (cur[0]) {
+        /* The head was marked by the caller; guard only predecessors, so a
+         * chain segment shared with a head already walked stops here. */
+        if (!first && hash_set_contains(reachable, cur))
+            return CAS_OK;
+        first = 0;
+        if (hash_set_add(reachable, cur) != CAS_OK)
+            return CAS_ENOMEM;
+
+        struct cas_file cf;
+        char type[CAS_TYPE_MAX + 1];
+        int rc = cas_open_object(cas_tree_cas(ct), &cf, cur, type,
+                                 sizeof(type));
+
+        if (rc == CAS_ENOTFOUND)
+            return CAS_OK;
+        if (rc != CAS_OK)
+            return rc;
+        if (strcmp(type, CAS_VREC_TYPE) != 0) {
+            cas_close(&cf);
+            return CAS_ETYPE;
+        }
+
+        char root[CAS_HASH_HEX + 1];
+        char prev[CAS_HASH_HEX + 1];
+
+        rc = cas_vrec_refs(cf.data, cf.len, root, prev);
+        cas_close(&cf);
+        if (rc != CAS_OK)
+            return rc;
+
+        rc = mark_tree(ct, reachable, root);
+        if (rc != CAS_OK)
+            return rc;
+
+        snprintf(cur, sizeof(cur), "%s", prev);
+    }
     return CAS_OK;
 }
 
