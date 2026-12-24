@@ -606,7 +606,49 @@ export_tree_r(struct cas_tree *ct, const char *hash,
 
 		int type = e->mode & CAS_TREE_S_IFMT;
 
-		if (type == CAS_TREE_S_IFDIR) {
+		/* Never write through a link already in the destination: it could
+		 * lead anywhere.  Replace it instead. */
+		struct stat lst;
+
+		if (lstat(path, &lst) == 0 && S_ISLNK(lst.st_mode))
+			unlink(path);
+
+		if (type == CAS_TREE_S_IFCHR || type == CAS_TREE_S_IFBLK ||
+		    type == CAS_TREE_S_IFSOCK) {
+			fprintf(stderr, "%s: skipping %s '%s'\n", progname,
+			        type == CAS_TREE_S_IFSOCK ? "socket" : "device",
+			        path);
+		} else if (type == CAS_TREE_S_IFIFO) {
+			if (mkfifo(path, e->mode & 0777) != 0 && errno != EEXIST) {
+				fprintf(stderr, "%s: cannot create '%s': %s\n",
+				        progname, path, strerror(errno));
+				cas_tree_dir_free(&dir);
+				return 1;
+			}
+		} else if (type == CAS_TREE_S_IFLNK) {
+			struct cas_file cf;
+			char target[4096];
+
+			rc = cas_open(cas_tree_cas(ct), &cf, e->hash);
+			if (rc != CAS_OK || cf.len == 0 ||
+			    cf.len >= sizeof(target)) {
+				fprintf(stderr, "%s: bad symlink '%s'\n",
+				        progname, path);
+				if (rc == CAS_OK)
+					cas_close(&cf);
+				cas_tree_dir_free(&dir);
+				return 1;
+			}
+			memcpy(target, cf.data, cf.len);
+			target[cf.len] = '\0';
+			cas_close(&cf);
+			if (symlink(target, path) != 0) {
+				fprintf(stderr, "%s: cannot create '%s': %s\n",
+				        progname, path, strerror(errno));
+				cas_tree_dir_free(&dir);
+				return 1;
+			}
+		} else if (type == CAS_TREE_S_IFDIR) {
 			if (mkdir(path, 0755) != 0 && errno != EEXIST) {
 				fprintf(stderr,
 				        "%s: cannot create '%s': %s\n",

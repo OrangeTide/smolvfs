@@ -1835,6 +1835,29 @@ pack (both if non-NULL).  This backs `castool gc --pack`.
 
 **Returns:** `CAS_OK` on success.
 
+#### Special files
+
+A tree entry's `mode` carries the usual `S_IF*` type bits in its top
+nibble, so a directory can name more than plain files and subdirectories.
+`cas-tree.h` defines the recognized types:
+
+| Macro | Meaning | Blob contents |
+| --- | --- | --- |
+| `CAS_TREE_S_IFREG` | regular file | the file data |
+| `CAS_TREE_S_IFDIR` | subdirectory | a nested tree object |
+| `CAS_TREE_S_IFLNK` | symbolic link | the link target, verbatim, no terminator |
+| `CAS_TREE_S_IFCHR`, `_IFBLK` | device node | `"major:minor"` in decimal |
+| `CAS_TREE_S_IFIFO`, `_IFSOCK` | fifo or socket | empty |
+
+Every non-directory entry names a blob, so a special file is stored,
+verified, fetched and garbage-collected exactly like a regular file; only
+the mode says how to interpret the blob.  `castool export` materializes
+symlinks and fifos, recreates device and socket entries as a skip with a
+warning, and replaces an existing symlink at a destination path rather
+than writing through it.  `castool import` stores plain files only; trees
+that carry special-file entries are produced by application code that
+builds `cas_tree_dir` listings directly.
+
 ### VFS-Snap API
 
 The snapshot module (`vfs-snap.h` / `vfs-snap.c`) ties VFS and CAS-Tree
