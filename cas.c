@@ -485,9 +485,12 @@ cas_lock_depot(const char *basedir, int readonly)
     if (n < 0 || (size_t)n >= sizeof(lockpath))
         return -1;
 
-    /* O_RDWR so the fd is valid for F_RDLCK (which needs read access) and
-     * F_WRLCK alike. */
-    int fd = open(lockpath, O_RDWR | O_CREAT, 0644);
+    /* A writable store opens O_RDWR | O_CREAT: it needs write access for
+     * F_WRLCK and creates the lock file as part of making the depot.  A
+     * read-only store opens O_RDONLY, which is all F_RDLCK needs, so it can
+     * lock a depot on read-only media or one it has no write access to, and
+     * does not create a missing depot. */
+    int fd = open(lockpath, readonly ? O_RDONLY : (O_RDWR | O_CREAT), 0644);
 
     if (fd < 0)
         return -1;
@@ -546,8 +549,11 @@ cas_new_mode(const char *basedir, int readonly)
 
     /* The lock file lives inside the depot, so the depot directory must
      * exist before we can create it.  Historically the depot was made
-     * lazily on first write; the depot-wide lock now forces it here. */
-    mkdir(store->basedir, 0755);
+     * lazily on first write; the depot-wide lock now forces it here.  A
+     * read-only store never creates the depot: it locks an existing one or
+     * fails. */
+    if (!readonly)
+        mkdir(store->basedir, 0755);
 
     store->lock_fd = cas_lock_depot(store->basedir, readonly);
     if (store->lock_fd < 0) {
