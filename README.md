@@ -897,7 +897,19 @@ cas_new(const char *basedir);
 
 Create a new CAS handle rooted at `basedir`.  If `basedir` is NULL,
 defaults to `"depot"`.  The directory is created lazily on the first
-`cas_put`.  Returns NULL on allocation failure.
+`cas_put`.  Takes an exclusive lock on the depot, so only one writable
+handle exists at a time.  Returns NULL on allocation failure.
+
+```c
+struct cas *
+cas_new_ro(const char *basedir);
+```
+
+Open a CAS read-only, taking a shared depot lock instead of an exclusive
+one.  Several read-only handles can serve the same depot at once, which
+is what a process-per-session host relies on; a writer opened with
+`cas_new` then waits for the readers to drain.  The handle must not be
+used for writes.  Returns NULL on failure.
 
 ```c
 void
