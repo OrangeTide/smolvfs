@@ -1858,6 +1858,44 @@ than writing through it.  `castool import` stores plain files only; trees
 that carry special-file entries are produced by application code that
 builds `cas_tree_dir` listings directly.
 
+#### Imageset manifests
+
+An `imageset` is a small text object that names one root tree per variant
+(for example one per CPU architecture) of the same logical image, and
+optionally one run-configuration blob per variant.  The object's own hash
+is the image identity.  It lets a single reference fan out to several
+root trees while staying an ordinary CAS object: garbage collection and
+`fsck` both recognize the `"imageset"` type and walk every hash it names,
+so an imageset keeps its variants reachable and verifies them in place.
+
+`cas-imageset.h` is the single implementation of the format.  The on-disk
+object is line-oriented text beginning with a magic line `imageset <n>`
+(version 1 or 2), followed by `variant <name> <hash>` rows and, in version
+2, optional `config <name> <hash>` rows; `name`, `version`, and other
+informational keys are accepted and unknown keys ignored.
+
+```c
+int
+imageset_parse(const char *text, size_t len, struct imageset *im);
+
+const char *
+imageset_root_for(const struct imageset *im, const char *variant);
+
+const char *
+imageset_config_for(const struct imageset *im, const char *variant);
+
+int
+cas_imageset_walk(const void *data, size_t len,
+                  cas_imageset_ref_fn fn, void *ctx);
+```
+
+`imageset_parse` fills a `struct imageset` and rejects a missing magic
+line, an unsupported version, a malformed or duplicated row, or a config
+row naming an unknown variant.  `cas_imageset_walk` validates the object
+and invokes `fn` once per hash it names, in row order, reporting whether
+each hash is a variant root or a run configuration; a callback returning
+nonzero stops the walk.
+
 ### VFS-Snap API
 
 The snapshot module (`vfs-snap.h` / `vfs-snap.c`) ties VFS and CAS-Tree

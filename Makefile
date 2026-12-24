@@ -27,7 +27,7 @@ SRCS := sample_main.c
 OBJS := $(SRCS:.c=.o)
 DEPS := $(SRCS:.c=.dep)
 LIB := libvfs.a
-LIBSRCS := vfs.c cas.c cas-codec.c cas-tree.c cas-gc.c cas-pack.c cas-omap.c vfs-snap.c cas-sign.c cas-topic.c
+LIBSRCS := vfs.c cas.c cas-codec.c cas-tree.c cas-gc.c cas-pack.c cas-omap.c vfs-snap.c cas-sign.c cas-topic.c cas-imageset.c
 LIBOBJS := $(LIBSRCS:.c=.o)
 DEPS += $(LIBSRCS:.c=.dep)
 
@@ -54,7 +54,7 @@ CPPFLAGS += -DCAS_WITH_MONOCYPHER
 SIGN_OBJS := cas-sign-monocypher.o third_party/monocypher.o
 endif
 
-TEST_SRCS = test_cas.c test_cas_codec.c test_vfs.c test_cas_tree.c test_cas_pack.c test_cas_omap.c test_vfs_snap.c test_cas_sign.c test_cas_topic.c
+TEST_SRCS = test_cas.c test_cas_codec.c test_vfs.c test_cas_tree.c test_cas_pack.c test_cas_omap.c test_vfs_snap.c test_cas_sign.c test_cas_topic.c test_cas_imageset.c
 TEST_BINS = $(TEST_SRCS:.c=)
 TEST_OBJS = $(TEST_SRCS:.c=.o)
 DEPS += $(TEST_SRCS:.c=.dep)
@@ -97,7 +97,7 @@ smolvfs: $(OBJS) $(LIB) $(MINIZ_OBJS)
 	$(OBJCOPY) --only-keep-debug $@ $@.debug
 	$(STRIP) --strip-debug --strip-unneeded $@
 	$(OBJCOPY) --add-gnu-debuglink=$@.debug $@
-castool: castool.o cas-topic.o cas-sign.o cas-tree.o cas-gc.o cas-pack.o cas.o cas-codec.o $(SIGN_OBJS) $(MINIZ_OBJS)
+castool: castool.o cas-topic.o cas-sign.o cas-tree.o cas-gc.o cas-pack.o cas.o cas-codec.o cas-imageset.o $(SIGN_OBJS) $(MINIZ_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
 # Reference incremental HTTP downloader (examples/).  Needs libcurl-dev;
 # build with MINIZ=1 for compressed depots.  Not built by default.
@@ -105,16 +105,16 @@ CURL_LIBS ?= -lcurl
 # Compiled straight from source, so nothing else ties it to the config
 # stamp; it is listed here and filtered back out of the link line, which
 # is what $^ would otherwise hand to the linker.
-cas-fetch: examples/cas-fetch.c cas.o cas-tree.o cas-pack.o cas-codec.o $(MINIZ_OBJS) .config-stamp
+cas-fetch: examples/cas-fetch.c cas.o cas-tree.o cas-pack.o cas-codec.o cas-imageset.o $(MINIZ_OBJS) .config-stamp
 	$(CC) -o $@ $(CFLAGS) $(CPPFLAGS) -I. $(LDFLAGS) \
 	  $(filter-out .config-stamp,$^) $(CURL_LIBS) $(LDLIBS)
 test_cas: test_cas.o cas-pack.o cas.o cas-codec.o $(MINIZ_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
 test_vfs: test_vfs.o vfs.o
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS) -lm
-test_cas_tree: test_cas_tree.o cas-tree.o cas-gc.o cas-pack.o cas.o cas-codec.o $(MINIZ_OBJS)
+test_cas_tree: test_cas_tree.o cas-tree.o cas-gc.o cas-pack.o cas.o cas-codec.o cas-imageset.o $(MINIZ_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
-test_vfs_snap: test_vfs_snap.o vfs-snap.o vfs.o cas-tree.o cas-pack.o cas.o cas-codec.o $(MINIZ_OBJS)
+test_vfs_snap: test_vfs_snap.o vfs-snap.o vfs.o cas-tree.o cas-pack.o cas.o cas-codec.o cas-imageset.o $(MINIZ_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS) -lm
 $(LIB) : $(LIBOBJS)
 	$(AR) $(ARFLAGS) $@ $^
@@ -132,7 +132,7 @@ third_party/monocypher.o : third_party/monocypher.c
 	$(compile.c)
 test_cas_sign: test_cas_sign.o cas-sign.o cas-pack.o cas.o cas-codec.o $(SIGN_OBJS) $(MINIZ_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
-test_cas_topic: test_cas_topic.o cas-topic.o cas-sign.o cas-tree.o cas-pack.o cas.o cas-codec.o $(SIGN_OBJS) $(MINIZ_OBJS)
+test_cas_topic: test_cas_topic.o cas-topic.o cas-sign.o cas-tree.o cas-pack.o cas.o cas-codec.o cas-imageset.o $(SIGN_OBJS) $(MINIZ_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
 third_party/miniz.o : third_party/miniz.c
 	$(CC) -c -o $@ -MMD -MF $(@:.o=.dep) -O2 $(CPPFLAGS) $<
@@ -147,6 +147,12 @@ test_cas.o : test_cas.c
 cas-tree.o : cas-tree.c
 	$(compile.c)
 cas-gc.o : cas-gc.c
+	$(compile.c)
+cas-imageset.o : cas-imageset.c
+	$(compile.c)
+test_cas_imageset: test_cas_imageset.o cas-imageset.o cas-pack.o cas.o cas-codec.o $(MINIZ_OBJS)
+	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
+test_cas_imageset.o : test_cas_imageset.c
 	$(compile.c)
 test_cas_tree.o : test_cas_tree.c
 	$(compile.c)

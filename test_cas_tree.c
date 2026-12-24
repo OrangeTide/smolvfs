@@ -565,6 +565,99 @@ test_fsck_corrupt_blob(void)
 }
 
 /****************************************************************
+ * Fsck -- imageset manifest
+ ****************************************************************/
+
+/* Build a one-file root tree and return an imageset object naming it. */
+static void
+make_imageset(struct cas_tree *ct, char tree_hash_out[CAS_HASH_HEX + 1],
+              char ihash_out[CAS_HASH_HEX + 1])
+{
+	struct cas *store = cas_tree_cas(ct);
+	char blob_hash[CAS_HASH_HEX + 1];
+
+	ASSERT_INT_EQ(cas_put(store, "guest", 5, blob_hash), CAS_OK);
+
+	struct cas_tree_dir dir;
+
+	cas_tree_dir_init(&dir);
+
+	struct cas_tree_entry e = {
+		.mode = 0100644,
+	};
+
+	memcpy(e.hash, blob_hash, CAS_HASH_HEX + 1);
+	strcpy(e.name, "kernel");
+	ASSERT_INT_EQ(cas_tree_dir_add(&dir, &e), CAS_OK);
+	ASSERT_INT_EQ(cas_tree_store(ct, &dir, tree_hash_out), CAS_OK);
+	cas_tree_dir_free(&dir);
+
+	char text[128];
+	int n = snprintf(text, sizeof(text),
+	                 "imageset 1\nvariant amd64 %s\n", tree_hash_out);
+
+	ASSERT(n > 0 && n < (int)sizeof(text));
+	ASSERT_INT_EQ(cas_put_object(store, "imageset", text, (size_t)n,
+	                             ihash_out), CAS_OK);
+}
+
+static void
+test_fsck_imageset_clean(void)
+{
+	struct cas *store = make_store("fsck_imageset_clean");
+	struct cas_tree *ct = cas_tree_new(store);
+
+	char tree_hash[CAS_HASH_HEX + 1];
+	char ihash[CAS_HASH_HEX + 1];
+
+	make_imageset(ct, tree_hash, ihash);
+	ASSERT_INT_EQ(cas_tree_ref_commit(ct, "img", ihash, "v1"), CAS_OK);
+
+	struct tree_fsck_result r = {0};
+
+	ASSERT_INT_EQ(cas_tree_fsck(ct, tree_fsck_counter, &r), CAS_OK);
+	ASSERT_INT_EQ(r.total, 0);
+
+	cas_tree_free(ct);
+	cas_free(store);
+}
+
+/* Corrupting the imageset object's own bytes must be caught, even though the
+ * corruption leaves the manifest parseable and its variant tree intact. */
+static void
+test_fsck_imageset_corrupt(void)
+{
+	struct cas *store = make_store("fsck_imageset_corrupt");
+	struct cas_tree *ct = cas_tree_new(store);
+
+	char tree_hash[CAS_HASH_HEX + 1];
+	char ihash[CAS_HASH_HEX + 1];
+
+	make_imageset(ct, tree_hash, ihash);
+	ASSERT_INT_EQ(cas_tree_ref_commit(ct, "img", ihash, "v1"), CAS_OK);
+
+	char path[512];
+
+	snprintf(path, sizeof(path), "%s/%.2s/%s",
+	         cas_basedir(store), ihash, ihash);
+	FILE *fp = fopen(path, "a");
+
+	ASSERT(fp != NULL);
+	if (fp) {
+		fputc('\n', fp);
+		fclose(fp);
+	}
+
+	struct tree_fsck_result r = {0};
+
+	ASSERT_INT_EQ(cas_tree_fsck(ct, tree_fsck_counter, &r), CAS_ERR);
+	ASSERT_INT_EQ(r.corrupt, 1);
+
+	cas_tree_free(ct);
+	cas_free(store);
+}
+
+/****************************************************************
  * Fsck -- single root
  ****************************************************************/
 
@@ -2597,6 +2690,8 @@ main(void)
     RUN(test_fsck_clean);
     RUN(test_fsck_missing_blob);
     RUN(test_fsck_corrupt_blob);
+    RUN(test_fsck_imageset_clean);
+    RUN(test_fsck_imageset_corrupt);
     RUN(test_fsck_root);
     RUN(test_gc_basic);
     RUN(test_gc_pack_compacts);

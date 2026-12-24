@@ -14,6 +14,7 @@ test_vfs
 test_cas_tree
 test_cas_sign
 test_cas_topic
+test_cas_imageset
 test_vfs_snap
 castool
 cas-fetch

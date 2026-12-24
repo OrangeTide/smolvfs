@@ -4,6 +4,7 @@
 
 #include "cas-tree.h"
 #include "cas-pack.h"
+#include "cas-imageset.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,6 +64,38 @@ hash_set_add(struct hash_set *hs, const char *hash)
 
 static int
 mark_tree(struct cas_tree *ct, struct hash_set *reachable,
+          const char *tree_hash);
+
+/* Mark every hash an imageset names. Variant root trees are walked
+ * recursively; a run-configuration blob is a leaf, so it is only added to
+ * the set. */
+struct mark_imageset_ctx {
+    struct cas_tree *ct;
+    struct hash_set *reachable;
+    int rc;
+};
+
+static int
+mark_imageset_ref(enum cas_imageset_ref_kind kind, const char *variant,
+                  const char *hash, void *ctx)
+{
+    struct mark_imageset_ctx *mc = ctx;
+    int rc;
+
+    (void)variant;
+    if (kind == CAS_IMAGESET_REF_CONFIG)
+        rc = hash_set_add(mc->reachable, hash);
+    else
+        rc = mark_tree(mc->ct, mc->reachable, hash);
+    if (rc != CAS_OK) {
+        mc->rc = rc;
+        return 1;
+    }
+    return 0;
+}
+
+static int
+mark_tree(struct cas_tree *ct, struct hash_set *reachable,
           const char *tree_hash)
 {
     if (hash_set_contains(reachable, tree_hash))
@@ -80,6 +113,22 @@ mark_tree(struct cas_tree *ct, struct hash_set *reachable,
      * still real failures and abort the mark. */
     if (rc == CAS_ENOTFOUND)
         return CAS_OK;
+    if (rc == CAS_ETYPE) {
+        struct cas_file cf;
+        char type[CAS_TYPE_MAX + 1];
+        int orc = cas_open_object(cas_tree_cas(ct), &cf, tree_hash,
+                                  type, sizeof(type));
+        if (orc != CAS_OK)
+            return orc;
+        if (strcmp(type, CAS_IMAGESET_TYPE) == 0) {
+            struct mark_imageset_ctx mc = { ct, reachable, CAS_OK };
+            rc = cas_imageset_walk(cf.data, cf.len, mark_imageset_ref, &mc);
+            cas_close(&cf);
+            return mc.rc != CAS_OK ? mc.rc : rc;
+        }
+        cas_close(&cf);
+        return CAS_ETYPE;
+    }
     if (rc != CAS_OK)
         return rc;
 

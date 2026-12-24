@@ -6,6 +6,7 @@
 
 #include "cas-tree.h"
 #include "cas-pack.h"
+#include "cas-imageset.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -1606,6 +1607,99 @@ cas_tree_put_checked(struct cas_tree *ct, const char *type,
 static int
 fsck_tree(struct cas_tree *ct, const char *path,
           const char *tree_hash, cas_tree_fsck_fn fn, void *ctx,
+          int *errors);
+
+struct fsck_imageset_ctx {
+    struct cas_tree *ct;
+    const char *ihash;
+    cas_tree_fsck_fn fn;
+    void *ctx;
+    int *errors;
+    int stop;
+};
+
+static int
+fsck_imageset_ref(enum cas_imageset_ref_kind kind, const char *variant,
+                  const char *hash, void *ctx)
+{
+    struct fsck_imageset_ctx *fc = ctx;
+    char path[160];
+
+    if (snprintf(path, sizeof(path), "/[%s]%s", variant,
+                 kind == CAS_IMAGESET_REF_CONFIG ? "/config" : "")
+            >= (int)sizeof(path)) {
+        (*fc->errors)++;
+        if (fc->fn && fc->fn("/", fc->ihash, CAS_TREE_FSCK_CORRUPT,
+                             fc->ctx))
+            fc->stop = 1;
+        return 1;
+    }
+
+    if (kind == CAS_IMAGESET_REF_VARIANT) {
+        if (fsck_tree(fc->ct, path, hash, fc->fn, fc->ctx, fc->errors))
+            fc->stop = 1;
+        return fc->stop;
+    }
+
+    /* A config blob is a leaf object: verify it as one object rather than
+     * descending into it as if it were a tree. */
+    int status = cas_fsck_object(cas_tree_cas(fc->ct), hash);
+    if (status == CAS_FSCK_OK)
+        return 0;
+    if (status == CAS_FSCK_NOCODEC) {
+        if (fc->fn && fc->fn(path, hash, CAS_TREE_FSCK_NOCODEC, fc->ctx))
+            fc->stop = 1;
+        return fc->stop;
+    }
+    (*fc->errors)++;
+    int report = (status == CAS_FSCK_IOERR || status == CAS_FSCK_BADNAME)
+        ? CAS_TREE_FSCK_MISSING : CAS_TREE_FSCK_CORRUPT;
+    if (fc->fn && fc->fn(path, hash, report, fc->ctx))
+        fc->stop = 1;
+    return fc->stop;
+}
+
+static int
+fsck_imageset(struct cas_tree *ct, const char *ihash,
+              const uint8_t *data, size_t len, cas_tree_fsck_fn fn,
+              void *ctx, int *errors)
+{
+    /* Verify the imageset object's own bytes against its address.  Unlike a
+     * "tree", a foreign type is not checked by cas_tree_verify, so without
+     * this a corrupt-but-parseable imageset would pass while its stored
+     * bytes no longer hashed to its name. */
+    int status = cas_fsck_object(cas_tree_cas(ct), ihash);
+
+    if (status == CAS_FSCK_NOCODEC) {
+        if (fn && fn("/", ihash, CAS_TREE_FSCK_NOCODEC, ctx))
+            return 1;
+        return 0;
+    }
+    if (status != CAS_FSCK_OK) {
+        (*errors)++;
+        int report = (status == CAS_FSCK_IOERR || status == CAS_FSCK_BADNAME)
+            ? CAS_TREE_FSCK_MISSING : CAS_TREE_FSCK_CORRUPT;
+        if (fn && fn("/", ihash, report, ctx))
+            return 1;
+        return 0;
+    }
+
+    struct fsck_imageset_ctx fc = { ct, ihash, fn, ctx, errors, 0 };
+    int rc = cas_imageset_walk(data, len, fsck_imageset_ref, &fc);
+
+    if (fc.stop)
+        return 1;
+    if (rc != CAS_OK) {
+        (*errors)++;
+        if (fn && fn("/", ihash, CAS_TREE_FSCK_CORRUPT, ctx))
+            return 1;
+    }
+    return 0;
+}
+
+static int
+fsck_tree(struct cas_tree *ct, const char *path,
+          const char *tree_hash, cas_tree_fsck_fn fn, void *ctx,
           int *errors)
 {
     int status = cas_tree_verify(ct, tree_hash);
@@ -1618,6 +1712,18 @@ fsck_tree(struct cas_tree *ct, const char *path,
         return 0;
     }
     if (status == CAS_FSCK_FOREIGN) {
+        struct cas_file cf;
+        char type[CAS_TYPE_MAX + 1];
+        if (cas_open_object(ct->store, &cf, tree_hash, type,
+                            sizeof(type)) == CAS_OK) {
+            if (strcmp(type, CAS_IMAGESET_TYPE) == 0) {
+                int stop = fsck_imageset(ct, tree_hash, cf.data, cf.len,
+                                         fn, ctx, errors);
+                cas_close(&cf);
+                return stop;
+            }
+            cas_close(&cf);
+        }
         /* A ref may name any object, and a signed topic head names a
          * version record on purpose.  Report it and stop descending;
          * whoever understands the type is the one who can check it. */
