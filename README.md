@@ -414,6 +414,7 @@ field, which the analyzer cannot follow.
 defines `SMOLVFS_VERSION_MAJOR/MINOR/PATCH` and composes
 `SMOLVFS_VERSION` (`"MAJOR.MINOR.PATCH"`) from them, so vendored source
 is identifiable from that one header, and `castool -V` prints it.
+[CHANGELOG.md](CHANGELOG.md) records what changed in each release.
 
 #### Incompatible change since 0.2.0
 
