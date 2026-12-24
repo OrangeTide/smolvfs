@@ -178,6 +178,62 @@ test_publish_and_head(void)
     cas_free(store);
 }
 
+/* A ref whose head record object has gone missing must not look like an
+ * empty topic: that would let an older record be published as a first one,
+ * rolling the topic back past the succession check (H-051). */
+static void
+test_publish_refuses_rollback_when_head_missing(void)
+{
+    if (!cas_sign_available())
+        return;
+
+    struct cas *store;
+    struct cas_tree *ct = make_tree("rollback", &store);
+
+    ASSERT(ct != NULL);
+    if (!ct)
+        return;
+
+    unsigned char sk[CAS_SIGN_SECKEY_LEN], pk[CAS_SIGN_PUBKEY_LEN];
+
+    ASSERT_INT_EQ(cas_sign_key_pair(sk, pk, seed_a), CAS_OK);
+
+    unsigned char id[CAS_HASH_LEN];
+    char refname[CAS_HASH_HEX + 2 + CAS_TOPIC_LABEL_MAX + 1];
+
+    cas_sign_topic_id(id, pk);
+    ASSERT_INT_EQ(cas_topic_ref_name(refname, sizeof(refname), id, "roll"),
+                  CAS_OK);
+
+    unsigned char r1[CAS_VREC_LEN], r2[CAS_VREC_LEN];
+    char a1[CAS_HASH_HEX + 1], a2[CAS_HASH_HEX + 1];
+
+    mkrec(r1, a1, sk, pk, 1, NULL, 0);
+    mkrec(r2, a2, sk, pk, 2, a1, 0);
+
+    ASSERT_INT_EQ(cas_topic_publish(ct, refname, r1, "first"), CAS_OK);
+    ASSERT_INT_EQ(cas_topic_publish(ct, refname, r2, "second"), CAS_OK);
+
+    /* the head record object disappears (gc, a partial fetch, media loss),
+     * but the ref still names it */
+    ASSERT_INT_EQ(cas_remove(store, a2), CAS_OK);
+
+    /* head resolution must report an error, not the "no ref yet" ENOTFOUND
+     * state, and not succeed */
+    struct cas_vrec head;
+    int rc = cas_topic_head(ct, refname, &head, NULL);
+
+    ASSERT(rc != CAS_OK);
+    ASSERT(rc != CAS_ENOTFOUND);
+
+    /* publishing the old seq-1 record must be refused rather than treated
+     * as the first publish of an empty topic */
+    ASSERT(cas_topic_publish(ct, refname, r1, "rollback") != CAS_OK);
+
+    cas_tree_free(ct);
+    cas_free(store);
+}
+
 /* A refusal must leave the topic exactly as it was. */
 static void
 check_refused(struct cas_tree *ct, const char *refname,
@@ -396,6 +452,7 @@ main(void)
 
     RUN(test_ref_name);
     RUN(test_publish_and_head);
+    RUN(test_publish_refuses_rollback_when_head_missing);
     RUN(test_refusals_do_not_move_the_ref);
     RUN(test_another_publisher_cannot_take_a_topic);
     RUN(test_head_survives_reopen);

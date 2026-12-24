@@ -204,6 +204,58 @@ test_walk_rejects(void)
     ASSERT_INT_EQ(log.n, 0);
 }
 
+/* The walker enforces the same ceilings the structured parser does: a
+ * variant name too long to store (H-064), and more rows than
+ * IMAGESET_MAXVARIANT allows (H-064, which also bounds the O(n^2) dup check
+ * in H-065). */
+static void
+test_walk_enforces_caps(void)
+{
+    struct walk_log log = { .n = 0, .stop_at = -1 };
+
+    /* a variant name at IMAGESET_VARIANTLEN (16) or longer is refused */
+    static const char longname[] =
+        "imageset 1\n"
+        "variant thisnameistoolong " H1 "\n";  /* 17 chars: too long */
+    ASSERT_INT_EQ(cas_imageset_walk(longname, strlen(longname), record,
+                                    &log), CAS_ERR);
+    ASSERT_INT_EQ(log.n, 0);
+
+    /* one variant row over IMAGESET_MAXVARIANT (8) is refused before any
+     * visit, so a huge manifest cannot drive the walk quadratic.  The cap is
+     * per kind, matching imageset_parse, so nine variants is rejected even
+     * though it is under the old 2*MAXVARIANT total bound. */
+    static const char toomany[] =
+        "imageset 1\n"
+        "variant v0 " H1 "\n" "variant v1 " H1 "\n"
+        "variant v2 " H1 "\n" "variant v3 " H1 "\n"
+        "variant v4 " H1 "\n" "variant v5 " H1 "\n"
+        "variant v6 " H1 "\n" "variant v7 " H1 "\n"
+        "variant v8 " H1 "\n";
+    log.n = 0;
+    ASSERT_INT_EQ(cas_imageset_walk(toomany, strlen(toomany), record,
+                                    &log), CAS_ERR);
+    ASSERT_INT_EQ(log.n, 0);
+
+    /* eight variants plus nine configs: the config cap is independent of the
+     * variant cap, so the extra config row is refused (version 2). */
+    static const char toomanyconfig[] =
+        "imageset 2\n"
+        "variant v0 " H1 "\n" "variant v1 " H1 "\n"
+        "variant v2 " H1 "\n" "variant v3 " H1 "\n"
+        "variant v4 " H1 "\n" "variant v5 " H1 "\n"
+        "variant v6 " H1 "\n" "variant v7 " H1 "\n"
+        "config v0 " H1 "\n" "config v1 " H1 "\n"
+        "config v2 " H1 "\n" "config v3 " H1 "\n"
+        "config v4 " H1 "\n" "config v5 " H1 "\n"
+        "config v6 " H1 "\n" "config v7 " H1 "\n"
+        "config v0 " H1 "\n";
+    log.n = 0;
+    ASSERT_INT_EQ(cas_imageset_walk(toomanyconfig, strlen(toomanyconfig),
+                                    record, &log), CAS_ERR);
+    ASSERT_INT_EQ(log.n, 0);
+}
+
 int
 main(void)
 {
@@ -214,5 +266,6 @@ main(void)
     RUN(test_walk_order);
     RUN(test_walk_stop);
     RUN(test_walk_rejects);
+    RUN(test_walk_enforces_caps);
     TEST_REPORT();
 }

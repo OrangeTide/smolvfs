@@ -2747,6 +2747,298 @@ test_pack_import_rejects_forged_htree(void)
     cas_free(src);
 }
 
+/* A stored tree object whose entry hash is not 64 lowercase hex digits must
+ * be refused by cas_tree_load, not loaded with the attacker's bytes in the
+ * entry hash.  That field becomes a path component in gc, export and a
+ * downloader, so a '/' or '.' in it is the root of a path escape (H-071). */
+static void
+test_tree_load_rejects_nonhex_entry_hash(void)
+{
+    struct cas *store = make_store("nonhex_entry");
+    struct cas_tree *ct = cas_tree_new(store);
+
+    ASSERT(ct != NULL);
+
+    /* a 64-character entry "hash" carrying path bytes instead of hex */
+    char bad[CAS_HASH_HEX + 1];
+
+    memset(bad, 'a', CAS_HASH_HEX);
+    bad[CAS_HASH_HEX] = '\0';
+    bad[0] = '.';
+    bad[1] = '.';
+    bad[2] = '/';
+
+    char text[256];
+    int n = snprintf(text, sizeof(text),
+                     "%%000644 0 0 0 0 %s evil\n", bad);
+
+    ASSERT(n > 0 && n < (int)sizeof(text));
+
+    /* store it verbatim as a "tree" object (the unchecked primitive), the
+     * way a hostile origin's object would arrive on disk */
+    char hash[CAS_HASH_HEX + 1];
+
+    ASSERT_INT_EQ(cas_put_object(store, "tree", text, (size_t)n, hash),
+                  CAS_OK);
+
+    /* loading must reject the malformed entry rather than hand back a hash
+     * with path bytes in it */
+    struct cas_tree_dir dir;
+
+    ASSERT(cas_tree_load(ct, hash, &dir) != CAS_OK);
+
+    cas_tree_free(ct);
+    cas_free(store);
+}
+
+/* A tree object with an entry line of fewer than five numeric fields must
+ * be rejected, not parsed by an sscanf that reads past the object end and
+ * crashes (H-033).  Under ASan the unfixed parser faults here. */
+static void
+test_tree_load_rejects_short_entry_line(void)
+{
+    struct cas *store = make_store("short_entry");
+    struct cas_tree *ct = cas_tree_new(store);
+
+    ASSERT(ct != NULL);
+
+    /* "%" then a line with three numbers and a newline: too few fields for
+     * "%o %d %d %lld %d", and nothing after the newline to read from */
+    const char *text = "%000644 0 0\n";
+    char hash[CAS_HASH_HEX + 1];
+
+    ASSERT_INT_EQ(cas_put_object(store, "tree", text, strlen(text), hash),
+                  CAS_OK);
+
+    struct cas_tree_dir dir;
+
+    ASSERT(cas_tree_load(ct, hash, &dir) != CAS_OK);
+
+    cas_tree_free(ct);
+    cas_free(store);
+}
+
+/* An over-deep directory chain must be reported, not followed into a stack
+ * overflow (H-035).  fsck caps recursion at CAS_TREE_FSCK_MAX_DEPTH (256);
+ * a 300-deep chain exceeds it, so cas_tree_fsck_root returns CAS_ERR where
+ * an uncapped walk would keep recursing. */
+static void
+test_fsck_rejects_overdeep_tree(void)
+{
+    struct cas *store = make_store("overdeep");
+    struct cas_tree *ct = cas_tree_new(store);
+
+    ASSERT(ct != NULL);
+
+    /* bottom: an empty directory */
+    struct cas_tree_dir dir;
+
+    cas_tree_dir_init(&dir);
+
+    char child[CAS_HASH_HEX + 1];
+
+    ASSERT_INT_EQ(cas_tree_store(ct, &dir, child), CAS_OK);
+    cas_tree_dir_free(&dir);
+
+    /* wrap it 300 times, each level a directory holding the one below */
+    for (int i = 0; i < 300; i++) {
+        struct cas_tree_entry e = {0};
+
+        e.mode = CAS_TREE_S_IFDIR | 0755;
+        memcpy(e.hash, child, CAS_HASH_HEX + 1);
+        snprintf(e.name, sizeof(e.name), "d");
+
+        cas_tree_dir_init(&dir);
+        ASSERT_INT_EQ(cas_tree_dir_add(&dir, &e), CAS_OK);
+        ASSERT_INT_EQ(cas_tree_store(ct, &dir, child), CAS_OK);
+        cas_tree_dir_free(&dir);
+    }
+
+    ASSERT_INT_EQ(cas_tree_fsck_root(ct, child, NULL, NULL), CAS_ERR);
+
+    cas_tree_free(ct);
+    cas_free(store);
+}
+
+/* gc's mark phase recurses over the same directory nesting fsck does, so a
+ * tree deeper than the mark cap must abort the mark (and so the whole
+ * collection) rather than overflow the stack. */
+static void
+test_gc_rejects_overdeep_tree(void)
+{
+    struct cas *store = make_store("gc-overdeep");
+    struct cas_tree *ct = cas_tree_new(store);
+
+    ASSERT(ct != NULL);
+
+    struct cas_tree_dir dir;
+
+    cas_tree_dir_init(&dir);
+
+    char child[CAS_HASH_HEX + 1];
+
+    ASSERT_INT_EQ(cas_tree_store(ct, &dir, child), CAS_OK);
+    cas_tree_dir_free(&dir);
+
+    for (int i = 0; i < 300; i++) {
+        struct cas_tree_entry e = {0};
+
+        e.mode = CAS_TREE_S_IFDIR | 0755;
+        memcpy(e.hash, child, CAS_HASH_HEX + 1);
+        snprintf(e.name, sizeof(e.name), "d");
+
+        cas_tree_dir_init(&dir);
+        ASSERT_INT_EQ(cas_tree_dir_add(&dir, &e), CAS_OK);
+        ASSERT_INT_EQ(cas_tree_store(ct, &dir, child), CAS_OK);
+        cas_tree_dir_free(&dir);
+    }
+
+    ASSERT_INT_EQ(cas_tree_ref_commit(ct, "main", child, "deep"), CAS_OK);
+
+    int removed = 0;
+
+    ASSERT_INT_EQ(cas_tree_gc(ct, 0, NULL, NULL, &removed), CAS_ERR);
+
+    cas_tree_free(ct);
+    cas_free(store);
+}
+
+/* Build a depot holding exactly one htree (its child entry is dangling, so
+ * nothing else is stored), pack it raw, and flip a byte inside the htree's
+ * data region.  Returns the htree address and the pack path. */
+static void
+build_corrupt_htree_pack(const char *name, char htree_out[CAS_HASH_HEX + 1],
+                         char packpath_out[600])
+{
+    struct cas *store = make_store(name);
+    struct cas_tree *ct = cas_tree_new(store);
+
+    ASSERT(ct != NULL);
+    cas_tree_set_flags(ct, CAS_TREE_USE_HTREE);
+
+    struct cas_tree_dir dir;
+
+    cas_tree_dir_init(&dir);
+
+    struct cas_tree_entry e = { .mode = 0100644 };
+
+    /* a dangling child: never stored, so the depot holds only the htree */
+    memset(e.hash, 'a', CAS_HASH_HEX);
+    e.hash[CAS_HASH_HEX] = '\0';
+    strcpy(e.name, "a.txt");
+    ASSERT_INT_EQ(cas_tree_dir_add(&dir, &e), CAS_OK);
+    ASSERT_INT_EQ(cas_tree_store(ct, &dir, htree_out), CAS_OK);
+    cas_tree_dir_free(&dir);
+
+    char type[CAS_TYPE_MAX + 1];
+    struct cas_file cf;
+
+    ASSERT_INT_EQ(cas_open_object(store, &cf, htree_out, type, sizeof(type)),
+                  CAS_OK);
+    ASSERT_INT_EQ(strcmp(type, "htree"), 0);
+    cas_close(&cf);
+
+    snprintf(packpath_out, 600, "%s/pack.dat", cas_basedir(store));
+    ASSERT_INT_EQ(cas_pack_create(store, packpath_out), CAS_OK);
+
+    /* Flip a byte in the data region (near the front), well away from the
+     * index and footer at the file tail, so cas_pack_open still validates
+     * but the htree content no longer re-derives its address. */
+    FILE *fp = fopen(packpath_out, "r+b");
+
+    ASSERT(fp != NULL);
+    if (fp) {
+        ASSERT_INT_EQ(fseek(fp, 24, SEEK_SET), 0);
+
+        int c = fgetc(fp);
+
+        ASSERT(c != EOF);
+        ASSERT_INT_EQ(fseek(fp, 24, SEEK_SET), 0);
+        fputc(c ^ 0xFF, fp);
+        fclose(fp);
+    }
+
+    cas_tree_free(ct);
+    cas_free(store);
+}
+
+/* A corrupt htree in the pack must not cost its loose copy on reclaim.  The
+ * verified reclaim re-derives the htree's canonical address and keeps the
+ * loose copy when the pack copy fails; the plain, decode-only reclaim would
+ * drop it (H-024). */
+static void
+test_reclaim_verified_keeps_corrupt_htree(void)
+{
+    char htree[CAS_HASH_HEX + 1], packpath[600];
+
+    /* verified reclaim: the corrupt htree pack copy fails the check, so the
+     * loose copy is retained */
+    build_corrupt_htree_pack("reclaim_ok", htree, packpath);
+
+    struct cas *s = make_store("reclaim_ok");
+
+    ASSERT(s != NULL);
+
+    uint64_t removed = 99;
+
+    ASSERT_INT_EQ(cas_pack_reclaim_verified(s, packpath,
+                                            cas_tree_check_object, &removed),
+                  CAS_OK);
+    ASSERT_INT_EQ((int)removed, 0);
+
+    struct cas_file cf;
+    unsigned char tr[CAS_PACK_BLOCK];
+
+    ASSERT_INT_EQ(cas_open_loose_raw(s, &cf, htree, tr), CAS_OK);
+    cas_close(&cf);
+    cas_free(s);
+
+    /* plain reclaim on an identical setup drops the only good copy: this is
+     * the behaviour the verified path exists to prevent */
+    build_corrupt_htree_pack("reclaim_bad", htree, packpath);
+
+    struct cas *s2 = make_store("reclaim_bad");
+
+    ASSERT(s2 != NULL);
+    removed = 0;
+    ASSERT_INT_EQ(cas_pack_reclaim(s2, packpath, &removed), CAS_OK);
+    ASSERT_INT_EQ((int)removed, 1);
+
+    struct cas_file cf2;
+    unsigned char tr2[CAS_PACK_BLOCK];
+
+    ASSERT_INT_EQ(cas_open_loose_raw(s2, &cf2, htree, tr2), CAS_ENOTFOUND);
+    cas_free(s2);
+}
+
+/* cas_tree_dir_add must refuse "." and ".." entry names: they are the root
+ * cause of a path escape when a consumer joins the name onto a path (H-036). */
+static void
+test_dir_add_rejects_dot_names(void)
+{
+    struct cas_tree_dir dir;
+
+    cas_tree_dir_init(&dir);
+
+    struct cas_tree_entry e = { .mode = CAS_TREE_S_IFREG | 0644 };
+
+    memset(e.hash, '0', CAS_HASH_HEX);
+    e.hash[CAS_HASH_HEX] = '\0';
+
+    strcpy(e.name, ".");
+    ASSERT_INT_EQ(cas_tree_dir_add(&dir, &e), CAS_ERR);
+
+    strcpy(e.name, "..");
+    ASSERT_INT_EQ(cas_tree_dir_add(&dir, &e), CAS_ERR);
+
+    /* a normal name is still accepted */
+    strcpy(e.name, "ok.txt");
+    ASSERT_INT_EQ(cas_tree_dir_add(&dir, &e), CAS_OK);
+    ASSERT_INT_EQ(dir.count, 1);
+
+    cas_tree_dir_free(&dir);
+}
+
 /****************************************************************
  * Main
  ****************************************************************/
@@ -2769,6 +3061,12 @@ main(void)
     RUN(test_log_read);
     RUN(test_name_validation);
     RUN(test_ref_foreach);
+    RUN(test_dir_add_rejects_dot_names);
+    RUN(test_tree_load_rejects_nonhex_entry_hash);
+    RUN(test_tree_load_rejects_short_entry_line);
+    RUN(test_fsck_rejects_overdeep_tree);
+    RUN(test_gc_rejects_overdeep_tree);
+    RUN(test_reclaim_verified_keeps_corrupt_htree);
     RUN(test_fsck_clean);
     RUN(test_fsck_missing_blob);
     RUN(test_fsck_corrupt_blob);

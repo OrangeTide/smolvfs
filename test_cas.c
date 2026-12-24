@@ -11,6 +11,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static char tmpdir[] = "/tmp/test_cas_XXXXXX";
@@ -511,8 +512,10 @@ test_ingest_unsupported(void)
 }
 
 #ifdef CAS_WITH_MINIZ
-/* a v2 object whose header claims an absurd plaintext length is
- * rejected before allocating, rather than triggering a huge malloc */
+/* a v2 object whose header claims a plaintext length the decode path would
+ * reject (an absurd inflation ratio) is refused at write time, so it is
+ * never stored to later fail a read or drive a huge decode allocation
+ * (H-011) */
 static void
 test_decode_bomb_rejected(void)
 {
@@ -527,18 +530,16 @@ test_decode_bomb_rejected(void)
     ASSERT_INT_EQ(cas_codec_encode(CAS_CODEC_DEFLATE, "xxxxxxxx", 8,
                                    payload, &plen), CAS_OK);
 
-    /* lie: claim the payload inflates to 100 MB */
+    /* lie: claim the payload inflates to 100 MB, a >256:1 ratio */
     size_t fake_len = 100u * 1024 * 1024;
     char hash[CAS_HASH_HEX + 1];
     cas_hash_object("blob", "", 0, hash);   /* address is irrelevant here */
 
+    /* the write-side guard refuses it; nothing is stored */
     ASSERT_INT_EQ(cas_put_precompressed(store, "blob", CAS_CODEC_DEFLATE,
                                         payload, plen, fake_len, hash),
-                  CAS_OK);
-
-    /* the ratio guard rejects it without allocating 100 MB */
-    struct cas_file cf;
-    ASSERT_INT_EQ(cas_open(store, &cf, hash), CAS_ERR);
+                  CAS_ERR);
+    ASSERT(!cas_exists(store, hash));
 
     cas_free(store);
 }
@@ -682,6 +683,268 @@ test_put_z_fallback(void)
 }
 
 /****************************************************************
+ * Hardening regressions
+ ****************************************************************/
+
+/* A read-only handle (cas_new_ro) must reject every write and remove. */
+static void
+test_readonly_rejects_writes(void)
+{
+    char depot[512];
+
+    snprintf(depot, sizeof(depot), "%s/ro_guard", tmpdir);
+
+    struct cas *w = cas_new(depot);
+
+    ASSERT(w != NULL);
+
+    char h[CAS_HASH_HEX + 1];
+
+    ASSERT_INT_EQ(cas_put(w, "seed", 4, h), CAS_OK);
+    cas_free(w);
+
+    struct cas *ro = cas_new_ro(depot);
+
+    ASSERT(ro != NULL);
+
+    char h2[CAS_HASH_HEX + 1];
+
+    ASSERT_INT_EQ(cas_put(ro, "x", 1, h2), CAS_ERR);
+    ASSERT_INT_EQ(cas_put_object(ro, "blob", "x", 1, h2), CAS_ERR);
+    ASSERT_INT_EQ(cas_remove(ro, h), CAS_ERR);
+    /* the seed object is untouched */
+    ASSERT(cas_exists(ro, h));
+    cas_free(ro);
+}
+
+/* A type containing a space formats a header parse_header cannot read back,
+ * so the write must be refused rather than storing an unreadable object. */
+static void
+test_type_with_space_rejected(void)
+{
+    char depot[512];
+
+    snprintf(depot, sizeof(depot), "%s/badtype", tmpdir);
+
+    struct cas *s = cas_new(depot);
+
+    ASSERT(s != NULL);
+
+    char h[CAS_HASH_HEX + 1];
+
+    ASSERT_INT_EQ(cas_put_object(s, "a b", "x", 1, h), CAS_ERR);
+    ASSERT_INT_EQ(cas_put_object(s, "a\tb", "x", 1, h), CAS_ERR);
+    /* a normal type still works */
+    ASSERT_INT_EQ(cas_put_object(s, "blob", "x", 1, h), CAS_OK);
+    cas_free(s);
+}
+
+/* cas_open_loose_raw must reject a file with a valid magic but a header
+ * parse_header cannot read; cas.h promises CAS_ERR on a malformed trailer. */
+static void
+test_loose_raw_rejects_malformed_header(void)
+{
+    char depot[512];
+
+    snprintf(depot, sizeof(depot), "%s/looseraw", tmpdir);
+
+    struct cas *s = cas_new(depot);
+
+    ASSERT(s != NULL);
+
+    /* write a 64-byte object file: 8-byte V1 magic, then 56 bytes with no
+     * NUL or space, so the embedded header cannot parse */
+    const char *hash =
+        "1111111111111111111111111111111111111111111111111111111111111111";
+    char dir[600], path[700];
+
+    snprintf(dir, sizeof(dir), "%s/%.2s", depot, hash);
+    mkdir(dir, 0755);
+    snprintf(path, sizeof(path), "%s/%s", dir, hash);
+
+    static const unsigned char magic[] = CAS_PACK_TRAILER_MAGIC;
+    unsigned char block[CAS_PACK_BLOCK];
+
+    memset(block, 0xFF, sizeof(block));
+    memcpy(block, magic, CAS_PACK_MAGIC_LEN);
+
+    FILE *fp = fopen(path, "wb");
+
+    ASSERT(fp != NULL);
+    if (fp) {
+        fwrite(block, 1, sizeof(block), fp);
+        fclose(fp);
+    }
+
+    struct cas_file cf;
+    char trailer[CAS_PACK_BLOCK];
+
+    ASSERT_INT_EQ(cas_open_loose_raw(s, &cf, hash, trailer), CAS_ERR);
+    cas_free(s);
+}
+
+/* fsck must fail closed: if a bucket directory cannot be read, the scan is
+ * incomplete and fsck must report an error rather than "clean".  Triggered by
+ * an unreadable bucket, which root bypasses, so this is skipped under root. */
+static void
+test_fsck_fails_closed_on_unreadable_bucket(void)
+{
+    if (geteuid() == 0)
+        return; /* root ignores the mode bits; cannot provoke the fault */
+
+    char depot[512];
+
+    snprintf(depot, sizeof(depot), "%s/fsck_closed", tmpdir);
+
+    struct cas *s = cas_new(depot);
+
+    ASSERT(s != NULL);
+
+    char h[CAS_HASH_HEX + 1];
+
+    ASSERT_INT_EQ(cas_put(s, "seed", 4, h), CAS_OK);
+
+    /* a clean store first verifies OK */
+    ASSERT_INT_EQ(cas_fsck(s, NULL, NULL), CAS_OK);
+
+    /* make the object's bucket directory unreadable */
+    char bucket[600];
+
+    snprintf(bucket, sizeof(bucket), "%s/%.2s", depot, h);
+    ASSERT_INT_EQ(chmod(bucket, 0), 0);
+
+    /* fsck can no longer read the bucket, so it must not report success */
+    int rc = cas_fsck(s, NULL, NULL);
+
+    ASSERT_INT_EQ(chmod(bucket, 0755), 0); /* restore for cleanup */
+    ASSERT(rc != CAS_OK);
+    cas_free(s);
+}
+
+/* cas_check_loose_buffer verifies a fetched loose-object file in memory
+ * against the address it claims: the admission check a downloader runs
+ * before placing bytes at their content address (H-007). */
+static void
+test_check_loose_buffer(void)
+{
+    char depot[512];
+
+    snprintf(depot, sizeof(depot), "%s/clb", tmpdir);
+
+    struct cas *s = cas_new(depot);
+
+    ASSERT(s != NULL);
+
+    const char *payload = "the quick brown fox";
+    char hash[CAS_HASH_HEX + 1];
+
+    ASSERT_INT_EQ(cas_put(s, payload, strlen(payload), hash), CAS_OK);
+
+    /* reconstruct the on-disk loose-object file: data region then trailer */
+    struct cas_file raw;
+    unsigned char tr[CAS_PACK_BLOCK];
+
+    ASSERT_INT_EQ(cas_open_loose_raw(s, &raw, hash, tr), CAS_OK);
+
+    size_t filelen = raw.len + CAS_PACK_BLOCK;
+    unsigned char *buf = malloc(filelen);
+
+    ASSERT(buf != NULL);
+    if (!buf) {
+        cas_close(&raw);
+        cas_free(s);
+        return;
+    }
+    memcpy(buf, raw.data, raw.len);
+    memcpy(buf + raw.len, tr, CAS_PACK_BLOCK);
+    cas_close(&raw);
+
+    /* the untouched bytes verify against their address */
+    ASSERT_INT_EQ(cas_check_loose_buffer(hash, buf, filelen,
+                                         NULL, 0, NULL, NULL, NULL),
+                  CAS_FSCK_OK);
+
+    /* a flipped data byte no longer hashes to the address */
+    buf[0] ^= 0xFF;
+    ASSERT_INT_EQ(cas_check_loose_buffer(hash, buf, filelen,
+                                         NULL, 0, NULL, NULL, NULL),
+                  CAS_FSCK_CORRUPT);
+    buf[0] ^= 0xFF;
+
+    /* a corrupt trailer magic is rejected */
+    buf[raw.len] ^= 0xFF;
+    ASSERT_INT_EQ(cas_check_loose_buffer(hash, buf, filelen,
+                                         NULL, 0, NULL, NULL, NULL),
+                  CAS_FSCK_CORRUPT);
+    buf[raw.len] ^= 0xFF;
+
+    /* a buffer shorter than a trailer is malformed, not a pass */
+    ASSERT_INT_EQ(cas_check_loose_buffer(hash, buf, CAS_PACK_BLOCK - 1,
+                                         NULL, 0, NULL, NULL, NULL),
+                  CAS_FSCK_CORRUPT);
+
+    /* a non-hex address is refused outright */
+    char bad[CAS_HASH_HEX + 1];
+
+    memcpy(bad, hash, CAS_HASH_HEX + 1);
+    bad[0] = 'z';
+    ASSERT_INT_EQ(cas_check_loose_buffer(bad, buf, filelen,
+                                         NULL, 0, NULL, NULL, NULL),
+                  CAS_FSCK_BADNAME);
+
+    /* the out-params hand back the decoded plaintext and type */
+    char type[CAS_TYPE_MAX + 1];
+    const unsigned char *plain;
+    size_t plen;
+    unsigned char *owned = NULL;
+
+    ASSERT_INT_EQ(cas_check_loose_buffer(hash, buf, filelen,
+                                         type, sizeof(type),
+                                         &plain, &plen, &owned),
+                  CAS_FSCK_OK);
+    ASSERT_INT_EQ((int)plen, (int)strlen(payload));
+    ASSERT(memcmp(plain, payload, plen) == 0);
+    ASSERT_INT_EQ(strcmp(type, "blob"), 0);
+    free(owned);
+
+    free(buf);
+    cas_free(s);
+}
+
+/* An uppercase hex address must be refused, not stored under a bucket that
+ * cas_foreach (lowercase only) never lists, which would hide the object
+ * from fsck and gc (H-009). */
+static void
+test_put_object_at_rejects_uppercase_hash(void)
+{
+    char depot[512];
+
+    snprintf(depot, sizeof(depot), "%s/upper", tmpdir);
+
+    struct cas *s = cas_new(depot);
+
+    ASSERT(s != NULL);
+
+    /* a valid lowercase address, then the same with one uppercase digit */
+    char lower[CAS_HASH_HEX + 1];
+
+    cas_hash_object("blob", "x", 1, lower);
+
+    char upper[CAS_HASH_HEX + 1];
+
+    memcpy(upper, lower, CAS_HASH_HEX + 1);
+    for (int i = 0; i < CAS_HASH_HEX; i++)
+        if (upper[i] >= 'a' && upper[i] <= 'f') {
+            upper[i] = (char)(upper[i] - 'a' + 'A');
+            break;
+        }
+
+    ASSERT_INT_EQ(cas_put_object_at(s, "blob", "x", 1, upper), CAS_ERR);
+    ASSERT(!cas_exists(s, upper));
+    cas_free(s);
+}
+
+/****************************************************************
  * Main
  ****************************************************************/
 
@@ -721,6 +984,13 @@ main(void)
     RUN(test_fsck_empty_store);
     RUN(test_foreach);
     RUN(test_cas_lifecycle);
+
+    RUN(test_readonly_rejects_writes);
+    RUN(test_type_with_space_rejected);
+    RUN(test_loose_raw_rejects_malformed_header);
+    RUN(test_fsck_fails_closed_on_unreadable_bucket);
+    RUN(test_check_loose_buffer);
+    RUN(test_put_object_at_rejects_uppercase_hash);
 
     TEST_REPORT();
 }

@@ -112,6 +112,14 @@ test_deflate_roundtrip(void)
     /* wrong expected length fails cleanly */
     ASSERT_INT_EQ(cas_codec_decode(CAS_CODEC_DEFLATE, payload, plen,
                                    out, sizeof(out) - 1), CAS_ERR);
+
+    /* trailing bytes past the end of the stream are rejected rather than
+     * ignored, so a padded payload cannot slip past an inflation-ratio cap
+     * (H-045) */
+    ASSERT(plen + 16 <= sizeof(payload));
+    memset(payload + plen, 0, 16);
+    ASSERT_INT_EQ(cas_codec_decode(CAS_CODEC_DEFLATE, payload, plen + 16,
+                                   out, sizeof(out)), CAS_ERR);
 }
 #endif
 

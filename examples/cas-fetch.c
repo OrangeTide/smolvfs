@@ -37,6 +37,11 @@
 #define MAX_URL  8192
 #define MAX_PATH 4096
 
+/* A hostile or faulty origin can serve an endless body; cap what one GET
+ * may buffer.  Matches the 1 GiB object ceiling the CAS layer enforces, so
+ * no legitimate object is refused while an unbounded stream is (H-072). */
+#define MAX_RESPONSE ((size_t)1 << 30)
+
 /****************************************************************
  * Growable response buffer
  ****************************************************************/
@@ -52,6 +57,13 @@ write_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
 {
     struct buf *b = userdata;
     size_t add = size * nmemb;
+
+    /* Refuse a body that would exceed the cap, rather than grow without
+     * bound.  Returning short of `add` signals an error to libcurl, which
+     * aborts the transfer.  The check also guards the b->len + add
+     * arithmetic below against overflow. */
+    if (add > MAX_RESPONSE || b->len > MAX_RESPONSE - add)
+        return 0;
 
     if (b->len + add > b->cap) {
         size_t cap = b->cap ? b->cap * 2 : 4096;
@@ -76,6 +88,30 @@ write_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
  * HTTP GET
  ****************************************************************/
 
+/* Copy url into out, masking any "user:password@" userinfo as "***@", so a
+ * credential embedded in the base URL is not written to stderr or logs
+ * (H-080).  out must hold outsz bytes; the result is always terminated. */
+static const char *
+redact_url(const char *url, char *out, size_t outsz)
+{
+    const char *scheme = strstr(url, "://");
+    const char *authority = scheme ? scheme + 3 : url;
+    const char *slash = strchr(authority, '/');
+    const char *at = strchr(authority, '@');
+
+    /* userinfo exists only if the '@' is within the authority component */
+    if (!at || (slash && at > slash)) {
+        snprintf(out, outsz, "%s", url);
+        return out;
+    }
+
+    size_t prefix = (size_t)(authority - url);     /* through "https://" */
+    const char *rest = at + 1;                     /* host and path */
+
+    snprintf(out, outsz, "%.*s***@%s", (int)prefix, url, rest);
+    return out;
+}
+
 /* Fetch url into b (reset first).  Returns 0 on a 2xx response, -1
  * otherwise.  The handle is reused across calls for keep-alive. */
 static int
@@ -90,13 +126,42 @@ http_get(CURL *curl, const char *url, struct buf *b)
     curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "cas-fetch/1");
 
+    /* Only ever speak HTTPS, and never follow a redirect that downgrades to
+     * plain HTTP: a downgrade would expose the object hashes and ref name to
+     * a network observer and trust an unauthenticated origin (H-074).  The
+     * base is already required to be https; this closes the redirect path. */
+#if LIBCURL_VERSION_NUM >= 0x075500   /* 7.85.0: the string setopts */
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#else
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS, (long)CURLPROTO_HTTPS);
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, (long)CURLPROTO_HTTPS);
+#endif
+
+    /* A trickling or stalled origin must not hang the client forever
+     * (H-073).  Give up on a connection that takes too long to establish,
+     * and abort a transfer that stays below a few bytes a second for a
+     * sustained window rather than setting a hard overall timeout that a
+     * large but healthy object would trip. */
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 64L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 60L);
+
+    /* Bound the in-memory body as a second line of defence; write_cb also
+     * enforces MAX_RESPONSE in case the origin omits Content-Length. */
+    curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE,
+                     (curl_off_t)MAX_RESPONSE);
+
     CURLcode res = curl_easy_perform(curl);
 
     if (res != CURLE_OK) {
         long code = 0;
 
+        char safe[MAX_URL];
+
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
-        fprintf(stderr, "GET %s: %s (HTTP %ld)\n", url,
+        fprintf(stderr, "GET %s: %s (HTTP %ld)\n",
+                redact_url(url, safe, sizeof(safe)),
                 curl_easy_strerror(res), code);
         return -1;
     }
@@ -124,15 +189,69 @@ write_all(int fd, const char *data, size_t len)
     return 0;
 }
 
+/* True only for a 64-character lowercase-hex string, the sole form a CAS
+ * address ever takes.  A hash reaches here from a ref body or from a tree
+ * entry, both of which an origin controls, and it becomes a path component
+ * below, so a stray '/' or '.' would be a path escape. */
+static int
+is_hex_hash(const char *hash)
+{
+    for (int i = 0; i < CAS_HASH_HEX; i++) {
+        char c = hash[i];
+
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+            return 0;
+    }
+    return hash[CAS_HASH_HEX] == '\0';
+}
+
 /* The fetched bytes are already the loose-object file (data region plus
- * trailer), so write them verbatim into <depot>/<xx>/<hash>, then verify
- * before anything is allowed to read them.  A peer's bytes are checked
- * as they enter the depot and trusted afterwards, so a failure here has
- * to remove the file rather than leave it for the walk to descend into. */
+ * trailer).  Verify them in memory against the address they claim, and
+ * only on success write them verbatim into <depot>/<xx>/<hash>.  A peer's
+ * bytes are checked as they enter the depot (ATOLL A4.0), and the content
+ * address must never hold unverified bytes, so the temp file is renamed
+ * into place only after the check passes; a failure removes the temp and
+ * the address is never created. */
 static int
 store_object(struct cas *store, struct cas_tree *ct, const char *base,
              const char *hash, const struct buf *b)
 {
+    (void)store;
+
+    if (!is_hex_hash(hash)) {
+        fprintf(stderr, "refusing object with a non-hex name\n");
+        return -1;
+    }
+
+    /* Check before any path is built or any file is created. */
+    char type[CAS_TYPE_MAX + 1];
+    const unsigned char *plain;
+    size_t plen;
+    unsigned char *owned = NULL;
+    int st = cas_check_loose_buffer(hash, b->data, b->len, type, sizeof(type),
+                                    &plain, &plen, &owned);
+
+    /* REENCODED means an htree, whose address commits to the canonical text
+     * form of the directory rather than to its own bytes, so the object
+     * layer cannot check it and hands back the decoded binary.  Treating
+     * that as a pass would admit the one type a hostile server has the most
+     * to gain from forging; cas_tree_check_object is what can check it. */
+    if (st == CAS_FSCK_REENCODED)
+        st = (ct && cas_tree_check_object(type, plain, plen, hash) == CAS_OK)
+             ? CAS_FSCK_OK : CAS_FSCK_CORRUPT;
+
+    free(owned);
+
+    if (st != CAS_FSCK_OK) {
+        if (st == CAS_FSCK_NOCODEC)
+            fprintf(stderr, "%s is compressed; rebuild cas-fetch with "
+                    "MINIZ=1 to verify and read it\n", hash);
+        else
+            fprintf(stderr, "%s failed verification (status %d); the "
+                    "origin served corrupt or wrong data\n", hash, st);
+        return -1;
+    }
+
     char dir[MAX_PATH], path[MAX_PATH], tmp[MAX_PATH];
 
     if (snprintf(dir, sizeof(dir), "%s/%.2s", base, hash) >=
@@ -163,33 +282,14 @@ store_object(struct cas *store, struct cas_tree *ct, const char *base,
     }
     close(fd);
 
+    /* The bytes passed verification above, so placing them at the content
+     * address publishes only checked data. */
     if (rename(tmp, path) != 0) {
         fprintf(stderr, "rename %s: %s\n", path, strerror(errno));
         unlink(tmp);
         return -1;
     }
-
-    int st = cas_fsck_object(store, hash);
-
-    /* REENCODED means an htree, whose address commits to the canonical
-     * text form of the directory rather than to its own bytes, so the
-     * object layer cannot check it and says so.  Treating that as a pass
-     * would admit the one type a hostile server has the most to gain
-     * from forging.  cas_tree_verify is what can check it. */
-    if (st == CAS_FSCK_REENCODED)
-        st = ct ? cas_tree_verify(ct, hash) : CAS_FSCK_CORRUPT;
-
-    if (st == CAS_FSCK_OK)
-        return 0;
-
-    unlink(path);
-    if (st == CAS_FSCK_NOCODEC)
-        fprintf(stderr, "%s is compressed; rebuild cas-fetch with "
-                "MINIZ=1 to verify and read it\n", hash);
-    else
-        fprintf(stderr, "%s failed verification (status %d); the "
-                "origin served corrupt or wrong data\n", hash, st);
-    return -1;
+    return 0;
 }
 
 /****************************************************************
@@ -262,6 +362,19 @@ main(int argc, char **argv)
     const char *base = argv[1];
     const char *ref = argv[2];
     const char *depot = argv[3];
+
+    /* The ref maps a mutable name to a root, and whoever serves it decides
+     * which tree the client builds.  DOWNLOAD.md requires that mapping to
+     * arrive over TLS or inside a signed topic record; this example carries
+     * no signature layer, so it refuses a plain-HTTP base rather than trust
+     * an unauthenticated ref (H-075).  Object integrity still rests on the
+     * hash, but the ref-to-root binding does not. */
+    if (strncmp(base, "https://", 8) != 0) {
+        fprintf(stderr,
+                "base URL must be https:// (an unauthenticated ref over "
+                "plain HTTP is not trusted; see DOWNLOAD.md)\n");
+        return 2;
+    }
 
     curl_global_init(CURL_GLOBAL_DEFAULT);
 

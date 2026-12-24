@@ -84,6 +84,8 @@ trap 'rm -rf "$tmp"' EXIT
 arc=$tmp/src.tar.gz
 
 # Fetch the archive: local path, file:// URL, or http(s)/ftp download.
+# net=1 marks a source pulled over the network, which must be pinned.
+net=0
 case "$src" in
 file://*)
 	f=${src#file://}
@@ -91,6 +93,7 @@ file://*)
 	cp "$f" "$arc"
 	;;
 http://*|https://*|ftp://*)
+	net=1
 	echo "$self: downloading $src"
 	if command -v curl >/dev/null 2>&1; then
 		curl -fsSL "$src" -o "$arc" || die "download failed: $src"
@@ -106,7 +109,13 @@ http://*|https://*|ftp://*)
 	;;
 esac
 
-# Optional integrity check.
+# Integrity check.  A network download MUST be pinned: without a known hash
+# the script would install whatever the network returned, so refuse rather
+# than trust it.  A local source may skip the pin (the caller chose the
+# file), but a hash is still verified when given.
+if [ -z "${SMOLVFS_SHA256:-}" ] && [ "$net" = 1 ]; then
+	die "refusing to install an unpinned network download; set SMOLVFS_SHA256 to the expected archive hash"
+fi
 if [ -n "${SMOLVFS_SHA256:-}" ]; then
 	if command -v sha256sum >/dev/null 2>&1; then
 		got=$(sha256sum "$arc" | cut -d' ' -f1)

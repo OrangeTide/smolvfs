@@ -150,6 +150,7 @@ struct refrow {
 struct walk_ctx {
     struct refrow *rows;
     size_t n, cap;
+    int nvariant, nconfig;
     int oom;
 };
 
@@ -167,6 +168,16 @@ walk_field(int version, struct span key, struct span val, void *ctx)
     else
         return 0;
 
+    /* Enforce the same per-kind ceiling the structured parser applies, so the
+     * walker never accepts a manifest imageset_parse would reject: at most
+     * IMAGESET_MAXVARIANT variant rows and IMAGESET_MAXVARIANT config rows.
+     * The bound also keeps the O(n^2) duplicate check below from running away
+     * on a huge manifest (H-064, H-065). */
+    int *kcount = kind == CAS_IMAGESET_REF_VARIANT
+        ? &wc->nvariant : &wc->nconfig;
+    if (*kcount >= IMAGESET_MAXVARIANT)
+        return -1;
+
     if (wc->n == wc->cap) {
         size_t cap = wc->cap ? wc->cap * 2 : 16;
         struct refrow *rows = realloc(wc->rows, cap * sizeof *rows);
@@ -182,6 +193,11 @@ walk_field(int version, struct span key, struct span val, void *ctx)
     r->kind = kind;
     if (parse_ref(val, r->variant, r->hash) != 0)
         return -1;
+    /* A variant token the structured parser could not store (its field is
+     * IMAGESET_VARIANTLEN) is rejected here too (H-064). */
+    if (strlen(r->variant) >= IMAGESET_VARIANTLEN)
+        return -1;
+    (*kcount)++;
     wc->n++;
     return 0;
 }

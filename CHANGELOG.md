@@ -40,6 +40,30 @@ the previous minor where noted; a patch bump is fixes only.
 - fsck verifies an `imageset` object's own bytes against its address, so
   a corrupt but still parseable manifest no longer passes.
 
+### Security
+
+A HARDEN audit of the whole surface (see `HARDEN.md` and `HARDEN-REPORT.md`)
+closed every BLOCK, HOLD, WARN and OPP finding. The user-visible changes:
+
+- The `cas-fetch` example requires an `https` base URL and follows only
+  `https` redirects; a plain `http` base or redirect is refused. This is
+  an incompatible change for anyone who pointed it at an `http` origin.
+- The store rejects an address containing uppercase hex, and refuses at
+  write time an object too large for the read path to load back, rather
+  than storing one that cannot be read.
+- `castool export` refuses the entry names `.` and `..` (also refused at
+  tree load), refuses a symlink target that is absolute or contains `..`,
+  caps its recursion depth, and creates files without following a symlink
+  or applying a world-writable mode.
+- Garbage collection and fsck cap directory-tree recursion depth, so a
+  pathologically deep tree aborts collection or is reported corrupt rather
+  than overflowing the stack. The `imageset` walker enforces the same
+  per-variant and per-config caps the parser does.
+- The release workflow runs its write-scoped step only for a tag on
+  `main`, and both CI workflows default to read-only permissions.
+- Every persistent depot file descriptor opens close-on-exec. A
+  `SECURITY.md` names a private vulnerability-reporting route.
+
 ## 0.5.1 - 2026-10-05
 
 - Split garbage collection into `cas-gc.c`.

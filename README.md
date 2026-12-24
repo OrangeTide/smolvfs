@@ -1861,9 +1861,9 @@ nibble, so a directory can name more than plain files and subdirectories.
 Every non-directory entry names a blob, so a special file is stored,
 verified, fetched and garbage-collected exactly like a regular file; only
 the mode says how to interpret the blob.  `castool export` materializes
-symlinks and fifos, recreates device and socket entries as a skip with a
-warning, and replaces an existing symlink at a destination path rather
-than writing through it.  `castool import` stores plain files only; trees
+symlinks and fifos, skips device and socket entries with a warning, and
+replaces an existing symlink at a destination path rather than writing
+through it.  `castool import` stores plain files only; trees
 that carry special-file entries are produced by application code that
 builds `cas_tree_dir` listings directly.
 

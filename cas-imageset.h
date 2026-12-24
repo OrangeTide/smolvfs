@@ -5,9 +5,12 @@
  * image and, in format version 2, may name one run-configuration blob per
  * variant. The object's own hash is the image identity.
  *
- * This header is the single implementation of the format. Parsing, garbage
- * collection, fsck, and signed-bundle pulling all use it, so every consumer
- * visits exactly the hashes an imageset names.
+ * This header is the single implementation of the format. The walker
+ * (cas_imageset_walk) validates a manifest and visits every hash it names;
+ * garbage collection and fsck go through it, so every reachability consumer
+ * agrees on exactly the hashes an imageset names. imageset_parse gives
+ * application code the same format as structured fields with per-variant
+ * accessors.
  */
 #ifndef CAS_IMAGESET_H
 #define CAS_IMAGESET_H

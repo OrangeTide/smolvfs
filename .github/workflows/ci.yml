@@ -5,6 +5,13 @@ on:
   pull_request:
     branches: [main]
 
+# CI only reads the repository and runs tests; it needs no write scope, so
+# drop the default token to read-only (H-078).  The actions used are all
+# first-party (actions/*) and pinned by major tag, which is retained
+# deliberately rather than pinned by commit SHA.
+permissions:
+  contents: read
+
 jobs:
   # Plain build and test on each supported platform.  The sources are
   # POSIX only (mmap, flock, realpath, mkstemp), so there is no Windows

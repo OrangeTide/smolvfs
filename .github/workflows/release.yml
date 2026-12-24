@@ -7,14 +7,33 @@ on:
     tags:
       - 'v*'
 
+# Least privilege by default: only the release job is granted write, and it
+# runs no repository build code (H-077).
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  # Verify and build with a read-only token, and with the checkout token not
+  # persisted into .git/config, so the Makefile code these steps run cannot
+  # reach a write-scoped credential (H-077).
+  verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4   # first-party action, pinned by major tag
+        with:
+          persist-credentials: false
+          fetch-depth: 0            # need main's history to check the tag sits on it
+
+      - name: Verify the tag sits on main
+        run: |
+          # A v* tag on any commit would otherwise publish a release.  Require
+          # the tagged commit to be reachable from main so a tag pushed off
+          # main cannot trigger the write-scoped release job (H-084).  release
+          # needs: verify, so failing here blocks the release entirely.
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::tag $GITHUB_REF_NAME ($GITHUB_SHA) is not reachable from main; release tags must sit on main"
+            exit 1
+          fi
 
       - name: Verify version.h matches the tag
         run: |
@@ -31,6 +50,18 @@ jobs:
         run: |
           make clean && make test
           make clean && make MINIZ=1 test
+
+  # Only this job gets contents: write, and it does nothing but create the
+  # release from the already-verified tag.
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Create GitHub release
         env:
