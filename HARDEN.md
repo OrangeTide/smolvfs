@@ -46,6 +46,14 @@ fix (`commit:SHA`) or a plan pointer.
   it only decides what gc keeps, an object a local ref already points to, and never
   feeds a verifying caller. The risk it carries is retention/abort, recorded below, not
   acceptance of forged data.
+- The delta-merge arc added for 0.7.0 (cas-tar, cas-oci, cas-layer, cas-sync)
+  bounds every untrusted length before it drives an allocation or an index,
+  refuses a path that escapes the image root with ".." at the cas-oci layer
+  (H-086, falsified by HARDEN/harness/oci_escape.sh) and clamps a followed
+  symlink target chroot-style in cas-layer (H-095), and caps recursion depth
+  (1024), symlink chasing (40) and node count (8 Mi) so a hostile archive or a
+  deep tree fails with CAS_ERR rather than overflowing or exhausting
+  (HARDEN/tar.md, oci.md, layer.md, sync.md).
 
 ## Ledger
 
@@ -133,9 +141,26 @@ H-079	WARN	FIXED	repo	SECURITY.md is absent and neither README nor DOWNLOAD.md n
 H-080	WARN	FIXED	fetch	cas-fetch error lines print the full base URL, so any user:password@ userinfo in it is written to stderr/logs	examples/cas-fetch.c:99-100	Fetch with a userinfo URL and trigger an error: the password appears in the message; a fixed build redacts userinfo	HARDEN/fetch.md	commit:5c346d8
 H-081	NOTE	OPEN	repo	.gitignore has no key-file patterns, so a secret key generated beside the tree is not ignored and can be committed by accident	.gitignore	git check-ignore probe.key and secret.pem print nothing; a fixed .gitignore matches common key names	HARDEN/fetch.md	-
 H-082	NOTE	ACCEPTED	repo	The maintainer's public email appears in every commit and in copyright headers; history has no /home/jon path leaks. Accepted: a public commit address is the maintainer's own choice, not a leak	git history;cas.c:2	git log --format=%ae is a single public address and git log -p has zero /home/jon hits; a /home/jon hit would reopen this	HARDEN/fetch.md	-
-H-083	NOTE	OPEN	supply	CI runs apt-get install without a preceding apt-get update, so a stale package index can fail or fetch an old dependency	.github/workflows/ci.yml	Inspect the job: install without update; a fixed build runs apt-get update first	HARDEN/fetch.md	-
+H-083	NOTE	FIXED	supply	CI runs apt-get install without a preceding apt-get update, so a stale package index can fail or fetch an old dependency	.github/workflows/ci.yml	Inspect the job: install without update; a fixed build runs apt-get update first	HARDEN/fetch.md	commit:8a2d40b
 H-084	OPP	FIXED	supply	Any v* tag triggers the write-scoped release workflow with no check that the tag sits on main, so a tag on any commit publishes a release	.github/workflows/release.yml:19-35	Push a v* tag off main: current releases it; a fixed workflow verifies the tag is an ancestor of main. The read-only verify job now fetches full history and fails unless the tagged commit is reachable from origin/main; release needs: verify, so an off-main tag never reaches the write-scoped job	HARDEN/fetch.md	commit:5c346d8
 H-085	WARN	FIXED	tree	gc's mark phase recurses over directory entries, and reaches imageset variant roots and vrec-published roots the same way, with no depth bound; fsck gained a depth cap (H-035) but the gc mark path did not, so a reachable tree nested past the stack limit overflows and crashes collection	cas-gc.c:112-172	test_gc_rejects_overdeep_tree commits a 300-deep tree as a ref and runs cas_tree_gc: CAS_ERR with the depth cap (CAS_GC_MARK_MAX_DEPTH 256), CAS_OK without it and a fault on a deeper tree (confirmed discriminating)	HARDEN/tree.md	commit:5c346d8
+H-086	BLOCK	FIXED	oci	Without the ".." refusal a tar member named ../pwned is applied as a tree child literally named "..", the escape vector a later castool export would follow out of its destination; normalize_rel refuses any ".." component so the apply returns CAS_ERR and creates nothing	cas-oci.c:20-57;cas-oci.c:298-301	HARDEN/harness/oci_escape.sh prints survived with the guard; with the ".." block removed it prints ESCAPED (apply accepts ../pwned). Confirmed discriminating	HARDEN/oci.md#1	commit:bc416db
+H-087	WARN	FIXED	oci	A hard-link member whose linkname escapes with ".." or names an absent path would alias or create a node outside the applied set; apply_hardlink normalizes the target (NULL on "..") and requires cas_layer_stat to find it present, returning CAS_ERR otherwise	cas-oci.c:157-183	reasoned: a typeflag-1 member with linkname ../x makes cas_oci_apply_layer return CAS_ERR; a link to an absent name returns the stat error. Runs by adding a '1' member to oci_escape_build.c	HARDEN/oci.md#2	commit:bc416db
+H-088	HOLD	OPEN	oci	A symlink member's target is stored verbatim with no relative/in-tree check; an absolute (/etc/passwd) or ..-laden target is kept as content, safe only if the consumer resolves chroot-style as cas-layer splice_target does (H-095). Owner must decide whether to refuse such a target at apply time	cas-oci.c:201-202	reasoned: a symlink member with target /etc/passwd is stored as a blob whose bytes equal /etc/passwd, not rejected at apply	HARDEN/oci.md#3	-
+H-089	WARN	FIXED	oci	Without the cap a member declaring a huge regular-file size would drive an unbounded malloc; apply_entry refuses e->size > max_file (default 1 GiB) before allocating	cas-oci.c:206-208;cas-oci.c:10;cas-oci.c:274-275	reasoned: a regular-file member with size past the cap returns CAS_ERR with no large allocation; removing the e->size > max_file check lets malloc(e->size) run. See H-091 for the runnable extended-header analogue	HARDEN/oci.md#4	commit:bc416db
+H-090	NOTE	ACCEPTED	oci	cas_oci_stats entries/suid/xattrs/nonroot are incremented for every member before the path and whiteout checks, so a refused or whiteout member still counts; accepted because cas-oci.h documents the fields as archive members seen and the per-kind counts are post-apply	cas-oci.c:288-296	an archive whose only member is a refused ".." path with mode 04755 yields stats.entries==1 and stats.suid==1 though nothing was applied	HARDEN/oci.md#5	-
+H-091	WARN	FIXED	tar	Without the cap a pax x/g or GNU L/K extended header declaring a vast block size would drive malloc(size+1); read_block refuses size > cap first, cap = 16 MiB (pax) or 1 MiB (long name)	cas-tar.c:273-296;cas-tar.c:10-11;cas-tar.c:440;cas-tar.c:458	reasoned: a pax x header with a 256 MiB size field under ASAN_OPTIONS=max_allocation_size_mb=64:allocator_may_return_null=0 makes cas_tar_next return -1 with no allocation; removing the size > cap line aborts in read_block's malloc	HARDEN/tar.md#1	commit:f10f708
+H-092	NOTE	FIXED	tar	A crafted pax record length could index past the block if it overflowed size_t or exceeded the block; the length is capped at 10 digits and checked with off + rlen > len before the record is read	cas-tar.c:210-222	reasoned: a pax block whose record length is 11 digits or exceeds the block makes pax_apply return -1 with no read past data+len; confirmable under ASan with a crafted block	HARDEN/tar.md#2	commit:f10f708
+H-093	NOTE	OPEN	tar	The SCHILY.xattr count branch is not gated on !global, so an xattr record in a pax g (global) header increments the pending count and is reported as the next entry's cas_tar_ent.xattrs though that entry carries none; stats/flag only, no memory effect	cas-tar.c:261-262	a g header carrying SCHILY.xattr.user.x=1 then a plain file yields e->xattrs != 0 for that file	HARDEN/tar.md#3	-
+H-094	NOTE	OPEN	tar	type_of maps typeflag 's' to CAS_TAR_SOCK though ustar/pax/GNU define no 's' typeflag, so a nonstandard member is read where a stricter reader would reject it; harmless, cas-oci stores a socket as an empty blob	cas-tar.c:337	a member with typeflag 's' yields type CAS_TAR_SOCK from cas_tar_next rather than an error	HARDEN/tar.md#4	-
+H-095	BLOCK	FIXED	layer	Without the clamp a followed symlink whose target is absolute (/etc) or climbs with ".." would resolve outside the layer root; splice_target drops an absolute target's leading slash and clamps ".." at output index 0, so the resolved path stays within the root	cas-layer.c:230-295;cas-layer.c:409-418	reasoned: with CAS_LAYER_FOLLOW_SYMLINKS, resolving through a symlink whose target is /etc or ../../etc yields a node at or below the root (or not-found); removing the ".." clamp at cas-layer.c:273-277 lets ".." pop above the root. Runs by driving cas_layer_stat over a built layer	HARDEN/layer.md#1	commit:f10f708
+H-096	WARN	FIXED	layer	A path of thousands of components or a self-referential symlink would recurse or loop without bound; resolve caps components at max_depth (1024) and chases at LINK_MAX_CHASE (40), returning CAS_ERR	cas-layer.c:353-357;cas-layer.c:403;cas-layer.c:443-446	reasoned: an upsert of a 2000-component path returns CAS_ERR; a symlink chain longer than 40 returns CAS_ERR	HARDEN/layer.md#2	commit:f10f708
+H-097	WARN	FIXED	layer	An unbounded stream of members would exhaust memory; the layer caps created nodes at max_entries (8 Mi default) and returns CAS_ERR at the cap	cas-layer.c:12;cas-layer.c:379-382;cas-layer.c:635-636	reasoned: cas_layer_set_limits(L, small, 0) then creating more than small distinct leaves returns CAS_ERR	HARDEN/layer.md#3	commit:f10f708
+H-098	NOTE	OPEN	layer	nentries counts nodes created and is not decremented on delete, opaque, or replace, so create/delete churn of distinct names reaches max_entries though few nodes are live; the effect is an early safe failure (CAS_ERR), not a leak or overrun	cas-layer.c:391;cas-layer.c:666;cas-layer.c:700-703;cas-layer.c:725-735	with a small max_entries, upsert then delete N > max_entries distinct names returns CAS_ERR though live nodes are few	HARDEN/layer.md#4	-
+H-099	NOTE	FIXED	layer	commit_node and node_free recurse by directory depth; because the lnode tree is built only through resolve, which enforces max_depth, neither recursion exceeds 1024 frames, so a committed tree does not overflow the stack	cas-layer.c:66-76;cas-layer.c:767-809;cas-layer.c:353-357	reasoned: the lnode depth is bounded by the resolve depth cap (H-096), so a tree built within the cap commits and frees without a stack fault	HARDEN/layer.md#5	commit:f10f708
+H-100	WARN	FIXED	sync	A diff, collect, or missing-walk over a maliciously deep tree would recurse without bound; each checks depth > SYNC_MAX_DEPTH (1024) first and returns CAS_ERR	cas-sync.c:14;cas-sync.c:208-209;cas-sync.c:313-314;cas-sync.c:342-343	reasoned: a tree deeper than 1024 makes cas_sync_diff/cas_sync_missing return CAS_ERR rather than overflow the stack; the cap matches cas-layer's so a buildable tree is walkable	HARDEN/sync.md#1	commit:66ba8ac
+H-101	NOTE	FIXED	sync	The sync hash set is power-of-two open addressing seeded at 256 and grown x2 at 3/4 load, with keys copied by snprintf bounded to CAS_HASH_HEX+1; a large or adversarial set of hashes grows the table rather than overrunning it	cas-sync.c:20-112	reasoned: inserting N distinct 64-hex keys keeps capacity above 4N/3 with no out-of-bounds store; a key longer than CAS_HASH_HEX is truncated, not overflowed	HARDEN/sync.md#2	commit:66ba8ac
+H-102	NOTE	FIXED	sync	Diff paths handed to cas_layer_upsert are built from cas_tree_entry.name, which cas_tree_load already rejects for /, newline, "." and ".." (H-036), so a synced path cannot carry a traversal component into the layer	cas-sync.c:118-133;cas-sync.c:275-295	reasoned: cas_tree_load of a tree whose entry name is ".." fails, so the diff never reaches apply_cb with such a name (round 1 entry-name falsifier)	HARDEN/sync.md#3	commit:66ba8ac
 ```
 
 ## Round log
@@ -160,3 +185,23 @@ The full narrative, by surface and by finding, is in
   small-order points; 32-bit targets (H-029) and real power-loss durability
   (H-012) were reasoned, not run; gc-versus-writer races under the depot lock;
   and the transient fopen'd depot handles are left inheritable across exec.
+- 2026-12-28, at 3a25e67 (prepping 0.7.0): a read of the delta-merge arc
+  added since 0.6.0 (cas-tar, cas-oci, cas-layer, cas-sync), one reviewer per
+  module, reports in HARDEN/tar.md, oci.md, layer.md, sync.md. Seventeen
+  findings, H-086 to H-102: two BLOCK and six WARN, all FIXED because the
+  guard shipped with the feature commit named in each row (cas-oci bc416db,
+  cas-tar and cas-layer f10f708, cas-sync 66ba8ac); one HOLD left open
+  (H-088, a symlink member's target is stored verbatim, so the owner decides
+  whether to refuse an absolute or ".."-escaping target at apply time rather
+  than lean on the consumer's resolver clamping it); eight NOTE (four fixed,
+  three open edge cases H-093/H-094/H-098, one accepted H-090). One runnable
+  falsifier added, HARDEN/harness/oci_escape.sh, for the ".." path-traversal
+  refusal, confirmed discriminating; the other falsifiers are exact tests
+  reasoned from the lines, each naming what would run it. The pre-existing
+  H-083 (CI apt-get without update) was closed this cycle by commit 8a2d40b.
+  Verified green at 3a25e67: make test, ZSTD=1 make test, make sanitize
+  (ASan and UBSan), make analyze.
+  Not checked, and said so in the reports: no tar/path fuzzing campaign; the
+  stored-symlink target (H-088) as resolved by a consumer that does not use
+  cas-layer's chroot clamp; 32-bit size_t behaviour of the tar size fields;
+  and real registry or transport integration above cas-sync.

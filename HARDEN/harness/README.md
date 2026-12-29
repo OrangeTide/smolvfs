@@ -109,3 +109,26 @@ The builder (`cloexec_lock_build.c`) links the real
 `-fsanitize=address,undefined`. Confirmed discriminating: dropping O_CLOEXEC
 from the lock `open` makes it print LEAKED; with it in place it prints
 survived.
+
+## oci_escape.sh — cas-oci tar-layer path traversal
+
+Falsifies the ledger row for `cas_oci_apply_layer` letting a tar member
+escape the image root with ".." (H-086). Feeds the real cas-tar reader and
+cas-oci applier an in-memory ustar stream whose single member is named
+`../pwned` (and `sub/../../pwned`), and checks whether the apply accepts it.
+
+    HARDEN/harness/oci_escape.sh
+
+- Expected output when the finding is FIXED (normalize_rel rejects any ".."
+  component): `survived`, exit 0; the apply returns a CAS error for each
+  escaping member.
+- When the finding is present (the `len == 2 && ".."` block removed):
+  `ESCAPED: apply accepted '../pwned' (finding present)`, exit 1; the member
+  is applied as a tree child literally named "..".
+
+The builder (`oci_escape_build.c`) is compiled against the real
+`cas-oci.c cas-tar.c cas-layer.c cas-tree.c cas-gc.c cas-pack.c cas.c
+cas-codec.c cas-imageset.c cas-sign.c` under `-fsanitize=address,undefined`.
+Confirmed discriminating: a scratch copy of cas-oci.c with the ".." rejection
+deleted makes the harness print ACCEPTED/ESCAPED; with the guard in place it
+prints survived.
