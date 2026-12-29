@@ -38,6 +38,26 @@ the previous minor where noted; a patch bump is fixes only.
   walks through it, and commit rewrites only what changed. Symlink
   following in intermediate components is a flag. This is the
   overlay-merge primitive from cas-layer.md, stage 1.
+- `cas-sync`: the sync producer side (cas-layer.md stage 2). `cas_sync_diff`
+  reports the change set that turns one tree root into another as a stream
+  of upsert and delete operations; `cas_sync_apply` applies that set
+  straight into a cas-layer; `cas_sync_missing` reports the objects
+  reachable from one root but not another, the set a peer must fetch.
+  All lean on content addressing to skip unchanged subtrees by hash, so
+  the work scales with the divergence. A `cas_layer_ent.blob` now supplies
+  the content for any non-directory type, not only regular files, which is
+  what a diff and a hard link feed.
+- `cas_sync_pack_missing` writes the objects reachable from one root but
+  not another into a standalone pack, the bytes a peer that already holds
+  the first root needs to gain the second. It is `cas_sync_missing` paired
+  with a new subset-pack writer, so a sender computes the delta and a
+  receiver imports it with `cas_pack_import`, a transport-agnostic push or
+  pull between two depots. When nothing is missing it writes no pack.
+- `cas_pack_create_subset` builds a pack of only the objects a keep
+  callback accepts. Unlike `cas_pack_create_filtered`, which draws
+  carried-forward objects from the pack it is rewriting, the subset writer
+  draws them from the store's own `pack.dat`, so a subset built at a fresh
+  path is complete whether the kept objects are loose or already packed.
 
 ## 0.6.0 - 2026-12-24
 

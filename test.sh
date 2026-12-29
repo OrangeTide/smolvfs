@@ -4,7 +4,7 @@ set -e
 
 fail=0
 
-for t in test_cas test_cas_codec test_vfs test_cas_tree test_cas_pack test_cas_omap test_vfs_snap test_cas_sign test_cas_topic test_cas_imageset test_cas_tar test_cas_layer; do
+for t in test_cas test_cas_codec test_vfs test_cas_tree test_cas_pack test_cas_omap test_vfs_snap test_cas_sign test_cas_topic test_cas_imageset test_cas_tar test_cas_layer test_cas_sync; do
     if ./"$t"; then
         :
     else

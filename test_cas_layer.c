@@ -316,6 +316,45 @@ test_opaque(void)
     cas_free(store);
 }
 
+/* Upserting a directory over an existing one updates its metadata and
+ * keeps its children; its object (and hash) are unchanged. */
+static void
+test_dir_metadata_merge(void)
+{
+    struct cas *store = make_store("dmeta");
+    struct cas_tree *ct = cas_tree_new(store);
+
+    struct cas_layer *L = cas_layer_new(ct, 0);
+    char root0[CAS_HASH_HEX + 1];
+
+    put_dir(L, "d", 0755);
+    put_file(L, "d/f", "body", 0644);
+    cas_layer_commit(L, root0);
+    cas_layer_free(L);
+
+    char dsub0[CAS_HASH_HEX + 1];
+    struct cas_tree_loc loc;
+
+    ASSERT_INT_EQ(cas_tree_resolve(ct, root0, "d", 0, &loc), CAS_OK);
+    memcpy(dsub0, loc.hash, sizeof dsub0);
+
+    struct cas_layer *L2 = cas_layer_open(ct, root0, 0);
+    char root1[CAS_HASH_HEX + 1];
+
+    ASSERT_INT_EQ(put_dir(L2, "d", 0700), CAS_OK);   /* metadata only */
+    cas_layer_commit(L2, root1);
+    cas_layer_free(L2);
+
+    /* The child survives, and d's subtree object is untouched. */
+    ASSERT(read_eq(ct, root1, "d/f", "body"));
+    ASSERT_INT_EQ(cas_tree_resolve(ct, root1, "d", 0, &loc), CAS_OK);
+    ASSERT_INT_EQ(loc.mode & 0777, 0700);
+    ASSERT_STR_EQ(loc.hash, dsub0);                  /* same object */
+
+    cas_tree_free(ct);
+    cas_free(store);
+}
+
 static void
 test_symlink_follow(void)
 {
@@ -405,6 +444,7 @@ main(void)
     RUN(test_cow_sharing);
     RUN(test_delete);
     RUN(test_opaque);
+    RUN(test_dir_metadata_merge);
     RUN(test_symlink_follow);
     RUN(test_stat_hardlink);
     TEST_REPORT();

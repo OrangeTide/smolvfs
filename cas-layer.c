@@ -556,6 +556,15 @@ leaf_blob(struct cas_layer *L, const struct cas_layer_ent *e,
 {
     int t = TYPE(e->mode);
 
+    /* A pre-stored blob stands for the entry's content whatever the type:
+     * the blob already holds the right bytes (a file's data, a link's
+     * target, a device's "major:minor", or nothing).  This is what a diff
+     * or a hard link feeds, having only the hash. */
+    if (e->blob) {
+        snprintf(n->hash, sizeof n->hash, "%s", e->blob);
+        return CAS_OK;
+    }
+
     if (t == CAS_TREE_S_IFLNK) {
         const char *s = e->symlink ? e->symlink : "";
 
@@ -569,10 +578,6 @@ leaf_blob(struct cas_layer *L, const struct cas_layer_ent *e,
         return cas_put_object(L->store, "blob", text, (size_t)len, n->hash);
     }
     if (t == CAS_TREE_S_IFREG) {
-        if (e->blob) {
-            snprintf(n->hash, sizeof n->hash, "%s", e->blob);
-            return CAS_OK;
-        }
         return cas_put_object(L->store, "blob", e->data ? e->data : "",
                               e->data ? e->datalen : 0, n->hash);
     }
@@ -618,7 +623,12 @@ cas_layer_upsert(struct cas_layer *L, const char *path,
         existing->mtime_s = e->mtime_s;
         existing->mtime_ns = e->mtime_ns;
         existing->layer = L->cur_layer;
-        mark_dirty(existing);
+        /* A directory's own mode and owner live in its parent's entry,
+         * not in its object, so a metadata-only change rewrites the
+         * parent and leaves the directory's contents (and hash) alone.
+         * Dirtying the directory itself would make commit re-serialize
+         * it from children that a merge never needs to fault in. */
+        mark_dirty(dir);
         return CAS_OK;
     }
 

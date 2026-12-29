@@ -196,6 +196,22 @@ int
 cas_pack_create_filtered(struct cas *store, const char *path, int policy,
                          int codec, cas_pack_keep_fn keep, void *ctx);
 
+/** Like cas_pack_create_filtered, but carry objects forward from the
+ *  store's own pack rather than from a pack at `path`.
+ *
+ *  cas_pack_create_filtered reads loose objects plus any pack already at
+ *  the destination, which suits an in-place compaction but omits objects
+ *  that live only in the store's pack when the destination is a fresh
+ *  file.  This reads loose objects and the store's pack, so a pack of the
+ *  subset keep() accepts is complete however the store holds its objects.
+ *  It is the primitive for building a pack to transport to a peer;
+ *  cas_sync_pack_missing drives it.  `path` must not be the store's own
+ *  pack.  Returns CAS_OK.
+ */
+int
+cas_pack_create_subset(struct cas *store, const char *path, int policy,
+                       int codec, cas_pack_keep_fn keep, void *ctx);
+
 /** Reclaim loose objects that are safely stored in the pack at path.
  *
  *  Intended to run after cas_pack_create/cas_pack_create_z, which commits

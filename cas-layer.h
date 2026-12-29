@@ -40,6 +40,12 @@
  *    IFCHR, IFBLK   devmajor/devminor
  *    IFDIR          none (a directory holds no blob)
  *    IFIFO, IFSOCK  none (stored as an empty blob)
+ *
+ *  blob, when set, supplies the entry's content for ANY non-directory
+ *  type and overrides the type-specific fields: the hash must already
+ *  name a blob holding the right bytes for the type (a file's data, a
+ *  link's target, a device's "major:minor", or empty).  This is what a
+ *  diff or a hard link passes, having only the hash.
  */
 struct cas_layer_ent {
     int mode;

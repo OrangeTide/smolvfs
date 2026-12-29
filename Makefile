@@ -27,7 +27,7 @@ SRCS := sample_main.c
 OBJS := $(SRCS:.c=.o)
 DEPS := $(SRCS:.c=.dep)
 LIB := libvfs.a
-LIBSRCS := vfs.c cas.c cas-codec.c cas-tree.c cas-gc.c cas-pack.c cas-omap.c vfs-snap.c cas-sign.c cas-topic.c cas-imageset.c cas-tar.c cas-layer.c
+LIBSRCS := vfs.c cas.c cas-codec.c cas-tree.c cas-gc.c cas-pack.c cas-omap.c vfs-snap.c cas-sign.c cas-topic.c cas-imageset.c cas-tar.c cas-layer.c cas-sync.c
 LIBOBJS := $(LIBSRCS:.c=.o)
 DEPS += $(LIBSRCS:.c=.dep)
 
@@ -65,7 +65,7 @@ CPPFLAGS += -DCAS_WITH_MONOCYPHER
 SIGN_OBJS := cas-sign-monocypher.o third_party/monocypher.o
 endif
 
-TEST_SRCS = test_cas.c test_cas_codec.c test_vfs.c test_cas_tree.c test_cas_pack.c test_cas_omap.c test_vfs_snap.c test_cas_sign.c test_cas_topic.c test_cas_imageset.c test_cas_tar.c test_cas_layer.c
+TEST_SRCS = test_cas.c test_cas_codec.c test_vfs.c test_cas_tree.c test_cas_pack.c test_cas_omap.c test_vfs_snap.c test_cas_sign.c test_cas_topic.c test_cas_imageset.c test_cas_tar.c test_cas_layer.c test_cas_sync.c
 TEST_BINS = $(TEST_SRCS:.c=)
 TEST_OBJS = $(TEST_SRCS:.c=.o)
 DEPS += $(TEST_SRCS:.c=.dep)
@@ -199,6 +199,12 @@ cas-layer.o : cas-layer.c
 test_cas_layer.o : test_cas_layer.c
 	$(compile.c)
 test_cas_layer: test_cas_layer.o cas-layer.o cas-tree.o cas-gc.o cas-pack.o cas.o cas-codec.o cas-imageset.o cas-sign.o $(SIGN_OBJS) $(MINIZ_OBJS) $(ZSTD_OBJS)
+	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
+cas-sync.o : cas-sync.c
+	$(compile.c)
+test_cas_sync.o : test_cas_sync.c
+	$(compile.c)
+test_cas_sync: test_cas_sync.o cas-sync.o cas-layer.o cas-tree.o cas-gc.o cas-pack.o cas.o cas-codec.o cas-imageset.o cas-sign.o $(SIGN_OBJS) $(MINIZ_OBJS) $(ZSTD_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
 castool.o : castool.c
 	$(compile.c)

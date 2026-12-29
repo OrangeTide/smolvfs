@@ -757,14 +757,16 @@ hash_cmp(const void *a, const void *b)
  * carried from the old pack) are copied verbatim.  The address of every
  * object is unchanged. */
 static int
-pack_create(struct cas *store, const char *path, int policy, int codec,
-            cas_pack_keep_fn keep, void *keep_ctx)
+pack_create(struct cas *store, const char *path, const char *source_pack,
+            int policy, int codec, cas_pack_keep_fn keep, void *keep_ctx)
 {
 	struct hash_list hl = {0};
 
-	/* Read the current pack (if any) so its objects are carried into the
-	 * new one.  A missing or corrupt pack simply contributes nothing. */
-	struct cas_pack *old = cas_pack_open(path);
+	/* Carry objects forward from source_pack: the destination itself for
+	 * an in-place rewrite (gc compaction), or the store's own pack when
+	 * building a separate pack of a subset.  A missing or corrupt source
+	 * simply contributes nothing. */
+	struct cas_pack *old = cas_pack_open(source_pack);
 
 	cas_foreach(store, collect_hash, &hl);
 	if (old)
@@ -1063,22 +1065,37 @@ pack_create(struct cas *store, const char *path, int policy, int codec,
 int
 cas_pack_create(struct cas *store, const char *path)
 {
-	return pack_create(store, path, CAS_COMPRESS_NEVER, CAS_CODEC_NONE,
-	                   NULL, NULL);
+	return pack_create(store, path, path, CAS_COMPRESS_NEVER,
+	                   CAS_CODEC_NONE, NULL, NULL);
 }
 
 int
 cas_pack_create_z(struct cas *store, const char *path, int policy,
                   int codec)
 {
-	return pack_create(store, path, policy, codec, NULL, NULL);
+	return pack_create(store, path, path, policy, codec, NULL, NULL);
 }
 
 int
 cas_pack_create_filtered(struct cas *store, const char *path, int policy,
                          int codec, cas_pack_keep_fn keep, void *ctx)
 {
-	return pack_create(store, path, policy, codec, keep, ctx);
+	return pack_create(store, path, path, policy, codec, keep, ctx);
+}
+
+int
+cas_pack_create_subset(struct cas *store, const char *path, int policy,
+                       int codec, cas_pack_keep_fn keep, void *ctx)
+{
+	char srcpack[512];
+
+	/* Draw carried-forward objects from the store's own pack, not the
+	 * destination, so a subset built at a fresh path still includes
+	 * objects that live only in the pack rather than loose. */
+	if (snprintf(srcpack, sizeof(srcpack), "%s/pack.dat",
+	             cas_basedir(store)) >= (int)sizeof(srcpack))
+		return CAS_ERR;
+	return pack_create(store, path, srcpack, policy, codec, keep, ctx);
 }
 
 /* Confirm a loose object is safely retrievable from the committed pack
