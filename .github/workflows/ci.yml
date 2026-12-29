@@ -44,7 +44,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install dependencies
-        run: sudo apt-get install -y lcov libcurl4-openssl-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lcov libcurl4-openssl-dev
 
       - name: Build and test with coverage
         run: make CFLAGS="-Wall -Wextra -g -Og --coverage" test
@@ -81,7 +83,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install dependencies
-        run: sudo apt-get install -y libcurl4-openssl-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcurl4-openssl-dev
 
       # Expected clean.  One known false positive is suppressed at its
       # site in cas-omap.c with the reasoning written down.
