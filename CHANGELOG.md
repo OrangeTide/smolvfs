@@ -27,6 +27,17 @@ the previous minor where noted; a patch bump is fixes only.
 - `cas_tree_readfile` reads the whole regular-file blob at a path under a
   root tree into a malloc'd buffer, resolving the path (and a final
   symlink) with `cas_tree_resolve`.
+- `cas-tar`: a streaming ustar/pax/GNU tar reader over a caller-supplied
+  read callback, so compression stays the caller's concern. Reports each
+  member as a `cas_tar_type` rather than a raw typeflag. See cas-layer.md
+  for where it fits.
+- `cas-layer`: fold an ordered set of filesystem changes (upsert, delete,
+  opaque directory) into a new immutable cas-tree root, sharing unchanged
+  subtrees with the base by content hash. The working tree is built
+  lazily with copy-on-write: a base directory is read only when a path
+  walks through it, and commit rewrites only what changed. Symlink
+  following in intermediate components is a flag. This is the
+  overlay-merge primitive from cas-layer.md, stage 1.
 
 ## 0.6.0 - 2026-12-24
 
