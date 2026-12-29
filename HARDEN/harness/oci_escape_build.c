@@ -61,12 +61,13 @@ octal(unsigned char *field, size_t n, unsigned long long v)
     field[n - 1] = '\0';
 }
 
-/* Append one regular-file member with the given name and body. */
+/* Append one member: a regular file (typeflag '0', body `data`) or, when
+ * `link` is non-NULL, a symlink (typeflag '2', target `link`). */
 static void
-member(const char *name, const char *data)
+member(const char *name, char typeflag, const char *link, const char *data)
 {
     unsigned char h[512];
-    size_t dlen = strlen(data);
+    size_t dlen = typeflag == '2' ? 0 : strlen(data);
 
     memset(h, 0, sizeof h);
     strncpy((char *)h, name, 100);
@@ -75,7 +76,9 @@ member(const char *name, const char *data)
     octal(h + 116, 8, 0);            /* gid */
     octal(h + 124, 12, dlen);        /* size */
     octal(h + 136, 12, 0);           /* mtime */
-    h[156] = '0';                    /* typeflag: regular file */
+    h[156] = (unsigned char)typeflag;
+    if (link)
+        strncpy((char *)h + 157, link, 100);
     memcpy(h + 257, "ustar", 5);
     h[263] = '0';
     h[264] = '0';
@@ -90,12 +93,13 @@ member(const char *name, const char *data)
 
     put(h, 512);
 
-    unsigned char blk[512];
+    if (dlen) {
+        unsigned char blk[512];
 
-    memset(blk, 0, sizeof blk);
-    memcpy(blk, data, dlen);
-    if (dlen)
+        memset(blk, 0, sizeof blk);
+        memcpy(blk, data, dlen);
         put(blk, 512);               /* body padded to one block */
+    }
 }
 
 static void
@@ -129,12 +133,16 @@ src_read(void *ctx, void *out, size_t n)
 int
 main(int argc, char **argv)
 {
-    if (argc != 3) {
-        fprintf(stderr, "usage: %s <depot> <member-name>\n", argv[0]);
+    if (argc != 3 && argc != 4) {
+        fprintf(stderr, "usage: %s <depot> <member-name> [symlink-target]\n",
+                argv[0]);
         return 2;
     }
 
-    member(argv[2], "owned");
+    if (argc == 4)
+        member(argv[2], '2', argv[3], "");   /* symlink; target may escape */
+    else
+        member(argv[2], '0', NULL, "owned"); /* regular file */
     end();
 
     struct cas *store = cas_new(argv[1]);

@@ -1,51 +1,33 @@
 # HARDEN report: HARDEN.md: smolvfs CAS
 
-stamp: 20261229-072618
-ledger-hash: a406f
+stamp: 20261229-074115
+ledger-hash: a6eba
 source: HARDEN.md (the ledger block)
-replaces: HARDEN/archive/HARDEN-REPORT-20261229-072618.md
+replaces: HARDEN/archive/HARDEN-REPORT-20261229-074115.md
 
 ## Top sheet
 
-As of 2026-12-29 UTC: **0 open BLOCK**, **1 open HOLD**, 0 open opportunities, 65 fixed.
+As of 2026-12-29 UTC: **0 open BLOCK**, **0 open HOLD**, 0 open opportunities, 66 fixed.
 An open BLOCK breaks a contract the project states today; an open HOLD needs a reader before it is a risk or not.
 
 ### Actions
 
-- **HOLD H-088** (oci): A symlink member's target is stored verbatim with no relative/in-tree check; an absolute (/etc/passwd) or ..-laden target is kept as content, safe only if the consumer resolves chroot-style as cas-layer splice_target does (H-095). Owner must decide whether to refuse such a target at apply time  
-  where: `cas-oci.c:201-202`; writers: -
 
 ### Since the archived report
 
-- H-083 NOTE FIXED (was NOTE OPEN)
-- H-086 added (BLOCK FIXED)
-- H-087 added (WARN FIXED)
-- H-088 added (HOLD OPEN)
-- H-089 added (WARN FIXED)
-- H-090 added (NOTE ACCEPTED)
-- H-091 added (WARN FIXED)
-- H-092 added (NOTE FIXED)
-- H-093 added (NOTE OPEN)
-- H-094 added (NOTE OPEN)
-- H-095 added (BLOCK FIXED)
-- H-096 added (WARN FIXED)
-- H-097 added (WARN FIXED)
-- H-098 added (NOTE OPEN)
-- H-099 added (NOTE FIXED)
-- H-100 added (WARN FIXED)
-- H-101 added (NOTE FIXED)
-- H-102 added (NOTE FIXED)
+- H-088 HOLD ACCEPTED (was HOLD OPEN)
+- H-103 added (WARN FIXED)
 
 ## Counts
 
 | sev | OPEN | FIXED | ACCEPTED | RETIRED | all |
 |---|---|---|---|---|---|
 | BLOCK | 0 | 16 | 0 | 0 | 16 |
-| HOLD | 1 | 8 | 1 | 0 | 10 |
-| WARN | 0 | 32 | 3 | 0 | 35 |
+| HOLD | 0 | 8 | 2 | 0 | 10 |
+| WARN | 0 | 33 | 3 | 0 | 36 |
 | NOTE | 28 | 7 | 3 | 0 | 38 |
 | OPP | 0 | 2 | 1 | 0 | 3 |
-| all | | | | | 102 |
+| all | | | | | 103 |
 
 ## Every finding, one line
 
@@ -136,7 +118,7 @@ An open BLOCK breaks a contract the project states today; an open HOLD needs a r
 - H-085 WARN FIXED [tree]: gc's mark phase recurses over directory entries, and reaches imageset variant roots and vrec-published roots the same way, with no depth bound; fsck gained a depth cap (H-035) but the gc mark path did not, so a reachable tree nested past the stack limit overflows and crashes collection (`cas-gc.c:112-172`)
 - H-086 BLOCK FIXED [oci]: Without the ".." refusal a tar member named ../pwned is applied as a tree child literally named "..", the escape vector a later castool export would follow out of its destination; normalize_rel refuses any ".." component so the apply returns CAS_ERR and creates nothing (`cas-oci.c:20-57;cas-oci.c:298-301`)
 - H-087 WARN FIXED [oci]: A hard-link member whose linkname escapes with ".." or names an absent path would alias or create a node outside the applied set; apply_hardlink normalizes the target (NULL on "..") and requires cas_layer_stat to find it present, returning CAS_ERR otherwise (`cas-oci.c:157-183`)
-- H-088 HOLD OPEN [oci]: A symlink member's target is stored verbatim with no relative/in-tree check; an absolute (/etc/passwd) or ..-laden target is kept as content, safe only if the consumer resolves chroot-style as cas-layer splice_target does (H-095). Owner must decide whether to refuse such a target at apply time (`cas-oci.c:201-202`)
+- H-088 HOLD ACCEPTED [oci]: A symlink member's absolute target (e.g. /etc/ssl) is stored verbatim; it is safe under a chroot-style resolver, which reads it from the image root as cas-layer splice_target does. Accepted by owner decision: refusing absolute targets would reject the many images that use them, and the relative ..-escaping case is now refused (H-103) (`cas-oci.c:255-257`)
 - H-089 WARN FIXED [oci]: Without the cap a member declaring a huge regular-file size would drive an unbounded malloc; apply_entry refuses e->size > max_file (default 1 GiB) before allocating (`cas-oci.c:206-208;cas-oci.c:10;cas-oci.c:274-275`)
 - H-090 NOTE ACCEPTED [oci]: cas_oci_stats entries/suid/xattrs/nonroot are incremented for every member before the path and whiteout checks, so a refused or whiteout member still counts; accepted because cas-oci.h documents the fields as archive members seen and the per-kind counts are post-apply (`cas-oci.c:288-296`)
 - H-091 WARN FIXED [tar]: Without the cap a pax x/g or GNU L/K extended header declaring a vast block size would drive malloc(size+1); read_block refuses size > cap first, cap = 16 MiB (pax) or 1 MiB (long name) (`cas-tar.c:273-296;cas-tar.c:10-11;cas-tar.c:440;cas-tar.c:458`)
@@ -151,6 +133,7 @@ An open BLOCK breaks a contract the project states today; an open HOLD needs a r
 - H-100 WARN FIXED [sync]: A diff, collect, or missing-walk over a maliciously deep tree would recurse without bound; each checks depth > SYNC_MAX_DEPTH (1024) first and returns CAS_ERR (`cas-sync.c:14;cas-sync.c:208-209;cas-sync.c:313-314;cas-sync.c:342-343`)
 - H-101 NOTE FIXED [sync]: The sync hash set is power-of-two open addressing seeded at 256 and grown x2 at 3/4 load, with keys copied by snprintf bounded to CAS_HASH_HEX+1; a large or adversarial set of hashes grows the table rather than overrunning it (`cas-sync.c:20-112`)
 - H-102 NOTE FIXED [sync]: Diff paths handed to cas_layer_upsert are built from cas_tree_entry.name, which cas_tree_load already rejects for /, newline, "." and ".." (H-036), so a synced path cannot carry a traversal component into the layer (`cas-sync.c:118-133;cas-sync.c:275-295`)
+- H-103 WARN FIXED [oci]: A symlink member whose relative target climbs above the image root with ".." would, stored verbatim, resolve outside the tree under a non-chroot consumer; symlink_escapes resolves the target against the link's directory and refuses it, so apply_entry returns CAS_ERR before storing (`cas-oci.c:105-158;cas-oci.c:255-257`)
 
 ## How to read this, and how to check it
 
@@ -253,7 +236,7 @@ H-084	OPP	FIXED	supply	Any v* tag triggers the write-scoped release workflow wit
 H-085	WARN	FIXED	tree	gc's mark phase recurses over directory entries, and reaches imageset variant roots and vrec-published roots the same way, with no depth bound; fsck gained a depth cap (H-035) but the gc mark path did not, so a reachable tree nested past the stack limit overflows and crashes collection	cas-gc.c:112-172	test_gc_rejects_overdeep_tree commits a 300-deep tree as a ref and runs cas_tree_gc: CAS_ERR with the depth cap (CAS_GC_MARK_MAX_DEPTH 256), CAS_OK without it and a fault on a deeper tree (confirmed discriminating)	HARDEN/tree.md	commit:5c346d8
 H-086	BLOCK	FIXED	oci	Without the ".." refusal a tar member named ../pwned is applied as a tree child literally named "..", the escape vector a later castool export would follow out of its destination; normalize_rel refuses any ".." component so the apply returns CAS_ERR and creates nothing	cas-oci.c:20-57;cas-oci.c:298-301	HARDEN/harness/oci_escape.sh prints survived with the guard; with the ".." block removed it prints ESCAPED (apply accepts ../pwned). Confirmed discriminating	HARDEN/oci.md#1	commit:bc416db
 H-087	WARN	FIXED	oci	A hard-link member whose linkname escapes with ".." or names an absent path would alias or create a node outside the applied set; apply_hardlink normalizes the target (NULL on "..") and requires cas_layer_stat to find it present, returning CAS_ERR otherwise	cas-oci.c:157-183	reasoned: a typeflag-1 member with linkname ../x makes cas_oci_apply_layer return CAS_ERR; a link to an absent name returns the stat error. Runs by adding a '1' member to oci_escape_build.c	HARDEN/oci.md#2	commit:bc416db
-H-088	HOLD	OPEN	oci	A symlink member's target is stored verbatim with no relative/in-tree check; an absolute (/etc/passwd) or ..-laden target is kept as content, safe only if the consumer resolves chroot-style as cas-layer splice_target does (H-095). Owner must decide whether to refuse such a target at apply time	cas-oci.c:201-202	reasoned: a symlink member with target /etc/passwd is stored as a blob whose bytes equal /etc/passwd, not rejected at apply	HARDEN/oci.md#3	-
+H-088	HOLD	ACCEPTED	oci	A symlink member's absolute target (e.g. /etc/ssl) is stored verbatim; it is safe under a chroot-style resolver, which reads it from the image root as cas-layer splice_target does. Accepted by owner decision: refusing absolute targets would reject the many images that use them, and the relative ..-escaping case is now refused (H-103)	cas-oci.c:255-257	a symlink member with target /etc/ssl is stored as a blob equal to /etc/ssl (kept, not refused); a chroot resolver reads it from the root	HARDEN/oci.md#3	commit:30192f8
 H-089	WARN	FIXED	oci	Without the cap a member declaring a huge regular-file size would drive an unbounded malloc; apply_entry refuses e->size > max_file (default 1 GiB) before allocating	cas-oci.c:206-208;cas-oci.c:10;cas-oci.c:274-275	reasoned: a regular-file member with size past the cap returns CAS_ERR with no large allocation; removing the e->size > max_file check lets malloc(e->size) run. See H-091 for the runnable extended-header analogue	HARDEN/oci.md#4	commit:bc416db
 H-090	NOTE	ACCEPTED	oci	cas_oci_stats entries/suid/xattrs/nonroot are incremented for every member before the path and whiteout checks, so a refused or whiteout member still counts; accepted because cas-oci.h documents the fields as archive members seen and the per-kind counts are post-apply	cas-oci.c:288-296	an archive whose only member is a refused ".." path with mode 04755 yields stats.entries==1 and stats.suid==1 though nothing was applied	HARDEN/oci.md#5	-
 H-091	WARN	FIXED	tar	Without the cap a pax x/g or GNU L/K extended header declaring a vast block size would drive malloc(size+1); read_block refuses size > cap first, cap = 16 MiB (pax) or 1 MiB (long name)	cas-tar.c:273-296;cas-tar.c:10-11;cas-tar.c:440;cas-tar.c:458	reasoned: a pax x header with a 256 MiB size field under ASAN_OPTIONS=max_allocation_size_mb=64:allocator_may_return_null=0 makes cas_tar_next return -1 with no allocation; removing the size > cap line aborts in read_block's malloc	HARDEN/tar.md#1	commit:f10f708
@@ -268,4 +251,5 @@ H-099	NOTE	FIXED	layer	commit_node and node_free recurse by directory depth; bec
 H-100	WARN	FIXED	sync	A diff, collect, or missing-walk over a maliciously deep tree would recurse without bound; each checks depth > SYNC_MAX_DEPTH (1024) first and returns CAS_ERR	cas-sync.c:14;cas-sync.c:208-209;cas-sync.c:313-314;cas-sync.c:342-343	reasoned: a tree deeper than 1024 makes cas_sync_diff/cas_sync_missing return CAS_ERR rather than overflow the stack; the cap matches cas-layer's so a buildable tree is walkable	HARDEN/sync.md#1	commit:66ba8ac
 H-101	NOTE	FIXED	sync	The sync hash set is power-of-two open addressing seeded at 256 and grown x2 at 3/4 load, with keys copied by snprintf bounded to CAS_HASH_HEX+1; a large or adversarial set of hashes grows the table rather than overrunning it	cas-sync.c:20-112	reasoned: inserting N distinct 64-hex keys keeps capacity above 4N/3 with no out-of-bounds store; a key longer than CAS_HASH_HEX is truncated, not overflowed	HARDEN/sync.md#2	commit:66ba8ac
 H-102	NOTE	FIXED	sync	Diff paths handed to cas_layer_upsert are built from cas_tree_entry.name, which cas_tree_load already rejects for /, newline, "." and ".." (H-036), so a synced path cannot carry a traversal component into the layer	cas-sync.c:118-133;cas-sync.c:275-295	reasoned: cas_tree_load of a tree whose entry name is ".." fails, so the diff never reaches apply_cb with such a name (round 1 entry-name falsifier)	HARDEN/sync.md#3	commit:66ba8ac
+H-103	WARN	FIXED	oci	A symlink member whose relative target climbs above the image root with ".." would, stored verbatim, resolve outside the tree under a non-chroot consumer; symlink_escapes resolves the target against the link's directory and refuses it, so apply_entry returns CAS_ERR before storing	cas-oci.c:105-158;cas-oci.c:255-257	HARDEN/harness/oci_escape.sh runs a symlink a/b/link -> ../../../etc: with the guard it prints survived, with symlink_escapes stubbed to return 0 it prints ESCAPED (confirmed discriminating); also test_symlink_escape in test_cas_oci.c	HARDEN/oci.md#3	commit:30192f8
 ```

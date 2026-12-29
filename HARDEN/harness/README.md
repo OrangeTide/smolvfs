@@ -112,10 +112,12 @@ survived.
 
 ## oci_escape.sh — cas-oci tar-layer path traversal
 
-Falsifies the ledger row for `cas_oci_apply_layer` letting a tar member
-escape the image root with ".." (H-086). Feeds the real cas-tar reader and
-cas-oci applier an in-memory ustar stream whose single member is named
-`../pwned` (and `sub/../../pwned`), and checks whether the apply accepts it.
+Falsifies the ledger rows for `cas_oci_apply_layer` letting a member escape
+the image root: a member *name* with ".." (H-086) and a *relative symlink
+target* that climbs above the root (H-103). Feeds the real cas-tar reader
+and cas-oci applier an in-memory ustar stream (a member named `../pwned` and
+`sub/../../pwned`, then a symlink `a/b/link -> ../../../etc`) and checks
+whether the apply accepts any of them.
 
     HARDEN/harness/oci_escape.sh
 
@@ -130,5 +132,6 @@ The builder (`oci_escape_build.c`) is compiled against the real
 `cas-oci.c cas-tar.c cas-layer.c cas-tree.c cas-gc.c cas-pack.c cas.c
 cas-codec.c cas-imageset.c cas-sign.c` under `-fsanitize=address,undefined`.
 Confirmed discriminating: a scratch copy of cas-oci.c with the ".." rejection
-deleted makes the harness print ACCEPTED/ESCAPED; with the guard in place it
-prints survived.
+deleted makes the name cases print ESCAPED, and one with `symlink_escapes`
+stubbed to `return 0` makes the symlink case print ESCAPED; with both guards
+in place the harness prints survived.

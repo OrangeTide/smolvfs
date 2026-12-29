@@ -95,26 +95,33 @@ Discrimination check (guard removed in a scratch copy of cas-oci.c, the
   extending oci_escape_build.c with a typeflag '1' member.
 - Fix shape: present (shares the ".." refusal with finding 1).
 
-### 3. A symlink member's target is stored verbatim, unnormalized
+### 3. A symlink member's target is stored verbatim (resolved this round)
 
-- Claim: `apply_entry` stores the raw linkname as the symlink blob with no
-  check that it is relative or in-tree; an absolute (`/etc/passwd`) or
-  `..`-laden target is kept as stored content. Whether that later escapes
-  depends entirely on the resolver the consumer uses. Under this library's
-  own resolver (cas-layer `splice_target`, layer.md finding 1) an absolute
-  or ".." target is clamped at the root and cannot escape; a consumer that
-  walks the committed tree with a resolver that does not clamp would follow
-  the stored target out of the tree.
-- Lines: cas-oci.c:201-202.
-- Scenario: image carries `link -> /etc/passwd`; a downstream tool resolves
-  the committed tree against the host filesystem without chroot semantics.
-- Falsifier: a symlink member with target `/etc/passwd` is stored as a blob
-  whose bytes equal `/etc/passwd` (not rejected at apply). Reasoned from the
-  lines.
-- Fix shape: owner decision. Either document that symlink targets are stored
-  as-is and resolution must clamp (the model cas-layer already follows), or
-  refuse an absolute / `..`-escaping target at apply time as oci does for
-  entry names. Recorded as HOLD for that decision.
+- Claim: `apply_entry` stored the raw linkname as the symlink blob with no
+  check; an absolute (`/etc/passwd`) or `..`-laden target was kept as stored
+  content, and whether it later escaped depended on the consumer's resolver.
+  Under this library's own resolver (cas-layer `splice_target`, layer.md
+  finding 1) such a target is clamped at the root, but a consumer that walks
+  the committed tree without that clamp would follow it out.
+- Lines: cas-oci.c:255-257 (the symlink branch); cas-oci.c:105-158
+  (symlink_escapes, added this round).
+- Scenario: image carries `a/b/link -> ../../../etc`; a downstream tool
+  resolves the committed tree without chroot semantics.
+- Outcome (owner decision, this round): refuse a **relative** target that
+  climbs above the root with `..`, and keep an **absolute** target, since a
+  chroot-style resolver reads it from the root and refusing absolute targets
+  would reject the many real images that use them.
+  - H-103 (fixed): `symlink_escapes` resolves a relative target against the
+    directory holding the link and returns CAS_ERR when its `..` components
+    pop above the root. Falsifier: `HARDEN/harness/oci_escape.sh` runs a
+    `a/b/link -> ../../../etc` member; with the guard it prints `survived`,
+    with `symlink_escapes` stubbed to `return 0` it prints `ESCAPED`
+    (confirmed discriminating); `test_symlink_escape` in test_cas_oci.c
+    covers the refusal and the kept in-root and absolute cases.
+  - H-088 (accepted): the absolute target is stored verbatim by design; it
+    is safe under a chroot resolver. Falsifier: a `link -> /etc/ssl` member
+    is kept (not refused) and stored as a blob equal to `/etc/ssl`.
+- Fix shape: realized in commit 30192f8.
 
 ### 4. A regular file past the size cap is refused before allocation
 
@@ -149,8 +156,9 @@ Discrimination check (guard removed in a scratch copy of cas-oci.c, the
 
 - No member escapes the image root: the component-level ".." refusal
   (finding 1, falsified by oci_escape.sh) covers entry names and hard-link
-  targets, and the whiteout victim is joined to the member's own normalized
-  parent so a delete stays in-tree.
+  targets; a relative symlink target that climbs above the root is refused
+  too (finding 3, H-103, same harness); and the whiteout victim is joined to
+  the member's own normalized parent so a delete stays in-tree.
 - Resource bounds are set before allocation: the per-file size cap
   (finding 4) and, upstream, cas-tar's extended-header caps (tar.md).
 - The special-permission bits never reach the stored tree (mode masked to
