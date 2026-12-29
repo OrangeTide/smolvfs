@@ -81,6 +81,18 @@ the previous minor where noted; a patch bump is fixes only.
   medium in the middle. Build it with `make cas-sync-pull`; it needs no
   dependency beyond the library.
 
+### Fixed
+
+- The `smolvfs` build no longer needs GNU `objcopy`. The step that leaves
+  a stripped binary beside a `.debug` file and links it back with a
+  debuglink runs only where `objcopy` is present, so a host without
+  binutils, such as macOS, builds the binary whole rather than failing.
+- CI runs `apt-get update` before installing packages in the `test` and
+  `analyze` jobs, so a stale runner index no longer 404s on a superseded
+  package. The macOS build targets `macos-latest` (Apple Silicon); the
+  Intel `macos-13` entry was dropped, since its runner is no longer
+  scheduled.
+
 ## 0.6.0 - 2026-12-24
 
 ### Added
