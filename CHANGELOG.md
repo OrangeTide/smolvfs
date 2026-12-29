@@ -73,6 +73,13 @@ the previous minor where noted; a patch bump is fixes only.
   verifying digests and diff_ids, decompressing layers, selecting a platform,
   and talking to a registry stay with the caller, which feeds already
   decompressed bytes.
+- `examples/cas-sync-pull.c`: a worked depot-to-depot pull. The receiver
+  reads its own ref to learn what it has, the sender packs the difference
+  with `cas_sync_pack_missing`, and the receiver imports the pack and
+  advances its ref. The pack is the only thing that crosses between the
+  two halves, so the same two calls do a real network pull with any
+  medium in the middle. Build it with `make cas-sync-pull`; it needs no
+  dependency beyond the library.
 
 ## 0.6.0 - 2026-12-24
 

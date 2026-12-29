@@ -65,8 +65,10 @@ the data model, deltas are transient.**  A cas-tree root is a snapshot.
 A delta is a sequence of calls between `cas_layer_begin` and
 `cas_layer_commit`, not a stored object.  There is no on-disk "layer"
 or "changeset" type to version, garbage-collect, or verify.  Sync
-between two roots is a separate concern (a pack of the objects one root
-has and another lacks), not a thing cas-layer emits.
+between two roots is a separate concern: `cas_sync_pack_missing` writes
+a pack of the objects one root has and another lacks, which a peer
+imports with `cas_pack_import`.  That pack is transport-agnostic;
+`examples/cas-sync-pull.c` ships one between two filesystem depots.
 
 ## Use cases
 

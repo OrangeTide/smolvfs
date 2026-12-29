@@ -120,6 +120,12 @@ CURL_LIBS ?= -lcurl
 cas-fetch: examples/cas-fetch.c cas.o cas-tree.o cas-pack.o cas-codec.o cas-imageset.o $(MINIZ_OBJS) $(ZSTD_OBJS) .config-stamp
 	$(CC) -o $@ $(CFLAGS) $(CPPFLAGS) -I. $(LDFLAGS) \
 	  $(filter-out .config-stamp,$^) $(CURL_LIBS) $(LDLIBS)
+# Reference depot-to-depot pull over a pack (examples/).  No extra
+# dependency; compiled straight from source like cas-fetch, and not built
+# by default.
+cas-sync-pull: examples/cas-sync-pull.c cas-sync.o cas-layer.o cas-tree.o cas-gc.o cas-pack.o cas.o cas-codec.o cas-imageset.o cas-sign.o $(SIGN_OBJS) $(MINIZ_OBJS) $(ZSTD_OBJS) .config-stamp
+	$(CC) -o $@ $(CFLAGS) $(CPPFLAGS) -I. $(LDFLAGS) \
+	  $(filter-out .config-stamp,$^) $(LDLIBS)
 test_cas: test_cas.o cas-pack.o cas.o cas-codec.o $(MINIZ_OBJS) $(ZSTD_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
 test_vfs: test_vfs.o vfs.o
@@ -226,7 +232,7 @@ clean:
 	$(RM) $(OBJS) $(TEST_OBJS) $(LIBOBJS) $(TOOL_OBJS) cas-codec-miniz.o third_party/miniz.o \
 	  cas-codec-zstd.o cas-sign-monocypher.o third_party/monocypher.o .config-stamp .config-stamp.tmp
 clean-all: clean
-	$(RM) smolvfs smolvfs.debug castool cas-fetch libvfs.a $(TEST_BINS) $(DEPS) third_party/miniz.dep third_party/monocypher.dep
+	$(RM) smolvfs smolvfs.debug castool cas-fetch cas-sync-pull libvfs.a $(TEST_BINS) $(DEPS) third_party/miniz.dep third_party/monocypher.dep
 test: $(TEST_BINS) castool
 	./test.sh
 smoke: $(TEST_BINS) castool
@@ -280,7 +286,7 @@ analyze: clean-all
 	    $(MAKE) --no-print-directory clean >/dev/null; \
 	    $(MAKE) --no-print-directory \
 	        CFLAGS="-Wall -Wextra -O$$opt -fanalyzer" \
-	        $(TEST_BINS) castool cas-fetch || exit 1; \
+	        $(TEST_BINS) castool cas-fetch cas-sync-pull || exit 1; \
 	done
 
 ## Build everything with the address and undefined-behaviour sanitizers

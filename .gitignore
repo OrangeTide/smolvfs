@@ -22,6 +22,7 @@ test_cas_oci
 test_vfs_snap
 castool
 cas-fetch
+cas-sync-pull
 
 # editor swap/backup files
 *~
