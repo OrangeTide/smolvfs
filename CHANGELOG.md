@@ -8,7 +8,7 @@ While the major version is 0 the API may still change between minor
 versions. A minor bump adds features and stays backward compatible with
 the previous minor where noted; a patch bump is fixes only.
 
-## Unreleased
+## 0.7.0 - 2026-12-28
 
 ### Added
 
