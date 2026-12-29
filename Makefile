@@ -38,6 +38,17 @@ CPPFLAGS += -DCAS_WITH_MINIZ -DMINIZ_NO_STDIO
 MINIZ_OBJS := cas-codec-miniz.o third_party/miniz.o
 endif
 
+# Optional zstd codec.  Build with ZSTD=1 to register the 'S' codec
+# via the system libzstd.  No copy is vendored: zstd is large and
+# usually already installed.  Override the shared library with
+# ZSTD_LIBS= if it is not the default -lzstd.
+ifdef ZSTD
+CPPFLAGS += -DCAS_WITH_ZSTD
+ZSTD_OBJS := cas-codec-zstd.o
+ZSTD_LIBS ?= -lzstd
+LDLIBS += $(ZSTD_LIBS)
+endif
+
 # Tool sources build to .o and so need the same clean and dependency
 # tracking the library gets.  Without the .dep here, a change to
 # version.h left a stale castool.o reporting the previous release.
@@ -71,7 +82,8 @@ compile.c = $(CC) -c -o $@ -MMD -MF $(@:.o=.dep) $(CFLAGS) $(CPPFLAGS) $<
 # The recipe runs every build, but cmp means the stamp's timestamp only
 # moves when the configuration actually changed, so a no-op build stays
 # a no-op instead of rebuilding the world.
-CONFIG_SIG := MINIZ=$(if $(MINIZ),1,0) MONOCYPHER=$(if $(MONOCYPHER),1,0) \
+CONFIG_SIG := MINIZ=$(if $(MINIZ),1,0) ZSTD=$(if $(ZSTD),1,0) \
+              MONOCYPHER=$(if $(MONOCYPHER),1,0) \
               CC=$(CC) CFLAGS=$(CFLAGS) CPPFLAGS=$(CPPFLAGS)
 
 .config-stamp: FORCE
@@ -82,7 +94,7 @@ CONFIG_SIG := MINIZ=$(if $(MINIZ),1,0) MONOCYPHER=$(if $(MONOCYPHER),1,0) \
 FORCE:
 
 ALL_OBJS := $(OBJS) $(LIBOBJS) $(TOOL_OBJS) $(TEST_OBJS) \
-            cas-codec-miniz.o third_party/miniz.o \
+            cas-codec-miniz.o third_party/miniz.o cas-codec-zstd.o \
             cas-sign-monocypher.o third_party/monocypher.o
 
 $(ALL_OBJS): .config-stamp
@@ -92,12 +104,12 @@ $(ALL_OBJS): .config-stamp
 ## does.
 all: smolvfs castool $(LIB)
 
-smolvfs: $(OBJS) $(LIB) $(MINIZ_OBJS)
+smolvfs: $(OBJS) $(LIB) $(MINIZ_OBJS) $(ZSTD_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS) -lm
 	$(OBJCOPY) --only-keep-debug $@ $@.debug
 	$(STRIP) --strip-debug --strip-unneeded $@
 	$(OBJCOPY) --add-gnu-debuglink=$@.debug $@
-castool: castool.o cas-topic.o cas-sign.o cas-tree.o cas-gc.o cas-pack.o cas.o cas-codec.o cas-imageset.o $(SIGN_OBJS) $(MINIZ_OBJS)
+castool: castool.o cas-topic.o cas-sign.o cas-tree.o cas-gc.o cas-pack.o cas.o cas-codec.o cas-imageset.o $(SIGN_OBJS) $(MINIZ_OBJS) $(ZSTD_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
 # Reference incremental HTTP downloader (examples/).  Needs libcurl-dev;
 # build with MINIZ=1 for compressed depots.  Not built by default.
@@ -105,16 +117,16 @@ CURL_LIBS ?= -lcurl
 # Compiled straight from source, so nothing else ties it to the config
 # stamp; it is listed here and filtered back out of the link line, which
 # is what $^ would otherwise hand to the linker.
-cas-fetch: examples/cas-fetch.c cas.o cas-tree.o cas-pack.o cas-codec.o cas-imageset.o $(MINIZ_OBJS) .config-stamp
+cas-fetch: examples/cas-fetch.c cas.o cas-tree.o cas-pack.o cas-codec.o cas-imageset.o $(MINIZ_OBJS) $(ZSTD_OBJS) .config-stamp
 	$(CC) -o $@ $(CFLAGS) $(CPPFLAGS) -I. $(LDFLAGS) \
 	  $(filter-out .config-stamp,$^) $(CURL_LIBS) $(LDLIBS)
-test_cas: test_cas.o cas-pack.o cas.o cas-codec.o $(MINIZ_OBJS)
+test_cas: test_cas.o cas-pack.o cas.o cas-codec.o $(MINIZ_OBJS) $(ZSTD_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
 test_vfs: test_vfs.o vfs.o
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS) -lm
-test_cas_tree: test_cas_tree.o cas-tree.o cas-gc.o cas-pack.o cas.o cas-codec.o cas-imageset.o cas-sign.o $(SIGN_OBJS) $(MINIZ_OBJS)
+test_cas_tree: test_cas_tree.o cas-tree.o cas-gc.o cas-pack.o cas.o cas-codec.o cas-imageset.o cas-sign.o $(SIGN_OBJS) $(MINIZ_OBJS) $(ZSTD_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
-test_vfs_snap: test_vfs_snap.o vfs-snap.o vfs.o cas-tree.o cas-pack.o cas.o cas-codec.o cas-imageset.o $(MINIZ_OBJS)
+test_vfs_snap: test_vfs_snap.o vfs-snap.o vfs.o cas-tree.o cas-pack.o cas.o cas-codec.o cas-imageset.o $(MINIZ_OBJS) $(ZSTD_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS) -lm
 $(LIB) : $(LIBOBJS)
 	$(AR) $(ARFLAGS) $@ $^
@@ -126,17 +138,19 @@ cas-codec.o : cas-codec.c
 	$(compile.c)
 cas-codec-miniz.o : cas-codec-miniz.c
 	$(compile.c)
+cas-codec-zstd.o : cas-codec-zstd.c
+	$(compile.c)
 cas-sign-monocypher.o : cas-sign-monocypher.c
 	$(compile.c)
 third_party/monocypher.o : third_party/monocypher.c
 	$(compile.c)
-test_cas_sign: test_cas_sign.o cas-sign.o cas-pack.o cas.o cas-codec.o $(SIGN_OBJS) $(MINIZ_OBJS)
+test_cas_sign: test_cas_sign.o cas-sign.o cas-pack.o cas.o cas-codec.o $(SIGN_OBJS) $(MINIZ_OBJS) $(ZSTD_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
-test_cas_topic: test_cas_topic.o cas-topic.o cas-sign.o cas-tree.o cas-pack.o cas.o cas-codec.o cas-imageset.o $(SIGN_OBJS) $(MINIZ_OBJS)
+test_cas_topic: test_cas_topic.o cas-topic.o cas-sign.o cas-tree.o cas-pack.o cas.o cas-codec.o cas-imageset.o $(SIGN_OBJS) $(MINIZ_OBJS) $(ZSTD_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
 third_party/miniz.o : third_party/miniz.c
 	$(CC) -c -o $@ -MMD -MF $(@:.o=.dep) -O2 $(CPPFLAGS) $<
-test_cas_codec: test_cas_codec.o cas-codec.o $(MINIZ_OBJS)
+test_cas_codec: test_cas_codec.o cas-codec.o $(MINIZ_OBJS) $(ZSTD_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
 test_cas_codec.o : test_cas_codec.c
 	$(compile.c)
@@ -150,7 +164,7 @@ cas-gc.o : cas-gc.c
 	$(compile.c)
 cas-imageset.o : cas-imageset.c
 	$(compile.c)
-test_cas_imageset: test_cas_imageset.o cas-imageset.o cas-pack.o cas.o cas-codec.o $(MINIZ_OBJS)
+test_cas_imageset: test_cas_imageset.o cas-imageset.o cas-pack.o cas.o cas-codec.o $(MINIZ_OBJS) $(ZSTD_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
 test_cas_imageset.o : test_cas_imageset.c
 	$(compile.c)
@@ -164,11 +178,11 @@ test_vfs_snap.o : test_vfs_snap.c
 	$(compile.c)
 cas-pack.o : cas-pack.c
 	$(compile.c)
-test_cas_pack: test_cas_pack.o cas-pack.o cas.o cas-codec.o $(MINIZ_OBJS)
+test_cas_pack: test_cas_pack.o cas-pack.o cas.o cas-codec.o $(MINIZ_OBJS) $(ZSTD_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
 test_cas_pack.o : test_cas_pack.c
 	$(compile.c)
-test_cas_omap: test_cas_omap.o cas-omap.o cas-pack.o cas.o cas-codec.o $(MINIZ_OBJS)
+test_cas_omap: test_cas_omap.o cas-omap.o cas-pack.o cas.o cas-codec.o $(MINIZ_OBJS) $(ZSTD_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
 test_cas_omap.o : test_cas_omap.c
 	$(compile.c)
@@ -186,7 +200,7 @@ version:
 	  "$$(sed -n 's/^#define SMOLVFS_VERSION_PATCH[[:space:]]*//p' version.h)"
 clean:
 	$(RM) $(OBJS) $(TEST_OBJS) $(LIBOBJS) $(TOOL_OBJS) cas-codec-miniz.o third_party/miniz.o \
-	  cas-sign-monocypher.o third_party/monocypher.o .config-stamp .config-stamp.tmp
+	  cas-codec-zstd.o cas-sign-monocypher.o third_party/monocypher.o .config-stamp .config-stamp.tmp
 clean-all: clean
 	$(RM) smolvfs smolvfs.debug castool cas-fetch libvfs.a $(TEST_BINS) $(DEPS) third_party/miniz.dep third_party/monocypher.dep
 test: $(TEST_BINS) castool

@@ -8,6 +8,17 @@ While the major version is 0 the API may still change between minor
 versions. A minor bump adds features and stays backward compatible with
 the previous minor where noted; a patch bump is fixes only.
 
+## Unreleased
+
+### Added
+
+- A zstd codec for the `CAS_CODEC_ZSTD` ('S') tag, in `cas-codec-zstd.c`.
+  Build with `ZSTD=1` to register it; it links the system libzstd
+  (`-lzstd`, override with `ZSTD_LIBS=`) rather than vendoring a copy.
+  The decoder requires the payload to be exactly one frame with no
+  trailing bytes, the same whole-input guard the deflate codec carries.
+  The encoder runs at level 19, overridable with `-DCAS_ZSTD_LEVEL=n`.
+
 ## 0.6.0 - 2026-12-24
 
 ### Added

@@ -501,7 +501,7 @@ test_ingest_unsupported(void)
     char hash[CAS_HASH_HEX + 1];
     cas_hash_object("blob", msg, len, hash);
 
-    ASSERT_INT_EQ(cas_put_precompressed(store, "blob", CAS_CODEC_ZSTD,
+    ASSERT_INT_EQ(cas_put_precompressed(store, "blob", CAS_CODEC_XZ,
                                         msg, len, len, hash), CAS_OK);
     ASSERT(cas_exists(store, hash));
 
@@ -591,7 +591,7 @@ test_fsck_unsupported_codec(void)
     char hash[CAS_HASH_HEX + 1];
     cas_hash_object("blob", msg, len, hash);
 
-    ASSERT_INT_EQ(cas_put_precompressed(store, "blob", CAS_CODEC_ZSTD,
+    ASSERT_INT_EQ(cas_put_precompressed(store, "blob", CAS_CODEC_XZ,
                                         msg, len, len, hash), CAS_OK);
 
     /* reported as a skip, and it does not fail the whole fsck */

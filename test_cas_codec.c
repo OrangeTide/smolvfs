@@ -36,15 +36,17 @@ test_none_intrinsic(void)
                   CAS_ERR);
 }
 
-/* a tag that is not in the compile-time table is unsupported */
+/* a tag that is not in the compile-time table is unsupported.  Use the
+ * xz tag, which has no bundled codec, so this holds whichever optional
+ * codecs (miniz, zstd) a given build registers. */
 static void
 test_absent_codec(void)
 {
     char buf[8];
 
-    ASSERT(!cas_codec_supported(CAS_CODEC_ZSTD));
-    ASSERT(!cas_codec_can_encode(CAS_CODEC_ZSTD));
-    ASSERT_INT_EQ(cas_codec_decode(CAS_CODEC_ZSTD, "xx", 2, buf, 2),
+    ASSERT(!cas_codec_supported(CAS_CODEC_XZ));
+    ASSERT(!cas_codec_can_encode(CAS_CODEC_XZ));
+    ASSERT_INT_EQ(cas_codec_decode(CAS_CODEC_XZ, "xx", 2, buf, 2),
                   CAS_ETYPE);
 }
 
@@ -123,6 +125,47 @@ test_deflate_roundtrip(void)
 }
 #endif
 
+#ifdef CAS_WITH_ZSTD
+static void
+test_zstd_roundtrip(void)
+{
+    char plain[4096];
+
+    for (size_t i = 0; i < sizeof(plain); i++)
+        plain[i] = (char)('a' + (i % 4));
+
+    ASSERT(cas_codec_supported(CAS_CODEC_ZSTD));
+    ASSERT(cas_codec_can_encode(CAS_CODEC_ZSTD));
+
+    unsigned char payload[8192];
+    size_t plen = sizeof(payload);
+
+    ASSERT_INT_EQ(cas_codec_encode(CAS_CODEC_ZSTD, plain,
+                                   sizeof(plain), payload, &plen),
+                  CAS_OK);
+    /* highly compressible input must shrink */
+    ASSERT(plen < sizeof(plain));
+
+    char out[4096];
+
+    ASSERT_INT_EQ(cas_codec_decode(CAS_CODEC_ZSTD, payload, plen,
+                                   out, sizeof(out)), CAS_OK);
+    ASSERT(memcmp(out, plain, sizeof(plain)) == 0);
+
+    /* wrong expected length fails cleanly */
+    ASSERT_INT_EQ(cas_codec_decode(CAS_CODEC_ZSTD, payload, plen,
+                                   out, sizeof(out) - 1), CAS_ERR);
+
+    /* trailing bytes past the end of the frame are rejected rather than
+     * ignored, so a padded payload cannot slip past an inflation-ratio
+     * cap (the same guard the deflate codec carries for H-045) */
+    ASSERT(plen + 16 <= sizeof(payload));
+    memset(payload + plen, 0, 16);
+    ASSERT_INT_EQ(cas_codec_decode(CAS_CODEC_ZSTD, payload, plen + 16,
+                                   out, sizeof(out)), CAS_ERR);
+}
+#endif
+
 int
 main(void)
 {
@@ -131,6 +174,9 @@ main(void)
     RUN(test_policy);
 #ifdef CAS_WITH_MINIZ
     RUN(test_deflate_roundtrip);
+#endif
+#ifdef CAS_WITH_ZSTD
+    RUN(test_zstd_roundtrip);
 #endif
     TEST_REPORT();
 }

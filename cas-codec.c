@@ -14,8 +14,9 @@
  * Built at compile time from an X-macro list.  CAS_CODEC_NONE is
  * intrinsic (handled in the wrappers below) and appears only as a
  * placeholder so the array is never empty.  The bundled DEFLATE
- * codec is added under -DCAS_WITH_MINIZ; an application may add
- * its own by defining CAS_CODEC_USER (see cas-codec.h).
+ * codec is added under -DCAS_WITH_MINIZ and the zstd codec under
+ * -DCAS_WITH_ZSTD; an application may add its own by defining
+ * CAS_CODEC_USER (see cas-codec.h).
  */
 
 #ifdef CAS_WITH_MINIZ
@@ -29,12 +30,24 @@ int cas_deflate_encode(const void *in, size_t inlen,
 #define CAS_CODEC_MINIZ(X)
 #endif
 
+#ifdef CAS_WITH_ZSTD
+int cas_zstd_decode(const void *in, size_t inlen,
+                    void *out, size_t outlen);
+int cas_zstd_encode(const void *in, size_t inlen,
+                    void *out, size_t *outlen);
+#define CAS_CODEC_LIBZSTD(X) \
+    X(CAS_CODEC_ZSTD, cas_zstd_decode, cas_zstd_encode, "zstd")
+#else
+#define CAS_CODEC_LIBZSTD(X)
+#endif
+
 #ifndef CAS_CODEC_USER
 #define CAS_CODEC_USER(X)
 #endif
 
 #define CAS_CODEC_LIST(X) \
     CAS_CODEC_MINIZ(X) \
+    CAS_CODEC_LIBZSTD(X) \
     CAS_CODEC_USER(X)
 
 static const struct cas_codec codec_table[] = {
