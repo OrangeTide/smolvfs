@@ -10,6 +10,12 @@
 OBJCOPY ?= objcopy
 STRIP ?= strip
 RM ?= rm -f
+
+# A split-debug smolvfs (a stripped binary beside a .debug file, linked
+# back with a GNU debuglink) is a binutils feature.  macOS ships neither
+# objcopy nor the debuglink format, so split the binary where objcopy is
+# present and build it whole where it is absent.
+HAVE_OBJCOPY := $(shell command -v $(OBJCOPY) 2>/dev/null)
 CFLAGS := -Wall -Wextra -g -Og -fno-omit-frame-pointer
 
 # Feature-test macros.  cas.c and cas-tree.c use flock(2)/LOCK_EX from
@@ -106,9 +112,11 @@ all: smolvfs castool $(LIB)
 
 smolvfs: $(OBJS) $(LIB) $(MINIZ_OBJS) $(ZSTD_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS) -lm
+ifneq ($(HAVE_OBJCOPY),)
 	$(OBJCOPY) --only-keep-debug $@ $@.debug
 	$(STRIP) --strip-debug --strip-unneeded $@
 	$(OBJCOPY) --add-gnu-debuglink=$@.debug $@
+endif
 castool: castool.o cas-topic.o cas-sign.o cas-tree.o cas-gc.o cas-pack.o cas.o cas-codec.o cas-imageset.o $(SIGN_OBJS) $(MINIZ_OBJS) $(ZSTD_OBJS)
 	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS)
 # Reference incremental HTTP downloader (examples/).  Needs libcurl-dev;
