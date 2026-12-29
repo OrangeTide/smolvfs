@@ -74,9 +74,11 @@ struct cas_oci_stats {
  *  applier is the thing reading the archive and so owns that bound.  When
  *  stats is non-NULL its fields are incremented as members are applied
  *  (see cas_oci_stats); pass NULL to count nothing.  Returns CAS_OK, or a
- *  CAS error on a malformed archive, an unsafe path (one escaping the
- *  root with ".."), a hard link whose target is not present, a file past
- *  the cap, or a store failure.
+ *  CAS error on a malformed archive, an unsafe path (an entry name, hard
+ *  link target, or relative symlink target that escapes the root with
+ *  ".."), a hard link whose target is not present, a file past the cap, or
+ *  a store failure.  An absolute symlink target is kept as stored, since a
+ *  chroot-style resolver (as cas-layer follows one) reads it from the root.
  */
 int cas_oci_apply_layer(struct cas_layer *L, struct cas_tar *t, int flags,
                         uint64_t max_file, struct cas_oci_stats *stats);

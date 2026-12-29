@@ -83,6 +83,10 @@ the previous minor where noted; a patch bump is fixes only.
 
 ### Fixed
 
+- `cas_oci_apply_layer` refuses a symlink member whose relative target
+  climbs above the image root with "..", so an applied tree never stores a
+  link that resolves outside it. An absolute target is kept, since a
+  chroot-style resolver (as cas-layer follows one) reads it from the root.
 - The `smolvfs` build no longer needs GNU `objcopy`. The step that leaves
   a stripped binary beside a `.debug` file and links it back with a
   debuglink runs only where `objcopy` is present, so a host without

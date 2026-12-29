@@ -103,6 +103,58 @@ join(const char *dir, const char *name)
     return p;
 }
 
+/* Does a relative symlink at the clean path `path` reach, with ".."
+ * components, above the image root?  The target is resolved against the
+ * directory that holds the link, chroot-style: an absolute target restarts
+ * at the root and so stays inside it, but a relative target with more ".."
+ * than the link is deep escapes.  Returns 1 when it escapes, else 0. */
+static int
+symlink_escapes(const char *path, const char *target)
+{
+    if (!target || target[0] == '/')
+        return 0;                       /* empty or absolute: stays at root */
+
+    long depth = 0;                     /* components in path, the link last */
+    const char *p = path;
+
+    while (*p) {
+        while (*p == '/')
+            p++;
+        if (!*p)
+            break;
+        while (*p && *p != '/')
+            p++;
+        depth++;
+    }
+    if (depth > 0)
+        depth--;                        /* drop the link's own component */
+
+    for (p = target; *p; ) {
+        while (*p == '/')
+            p++;
+        if (!*p)
+            break;
+
+        const char *s = p;
+
+        while (*p && *p != '/')
+            p++;
+
+        size_t len = (size_t)(p - s);
+
+        if (len == 1 && s[0] == '.')
+            continue;
+        if (len == 2 && s[0] == '.' && s[1] == '.') {
+            if (depth == 0)
+                return 1;               /* climbs above the image root */
+            depth--;
+        } else {
+            depth++;
+        }
+    }
+    return 0;
+}
+
 /****************************************************************
  * Entry types
  ****************************************************************/
@@ -201,6 +253,8 @@ apply_entry(struct cas_layer *L, struct cas_tar *t,
     up.gid = (int)e->gid;
 
     if (type == CAS_TREE_S_IFLNK) {
+        if (symlink_escapes(path, e->linkname))
+            return CAS_ERR;             /* target climbs above the root */
         up.symlink = e->linkname;
     } else if (type == CAS_TREE_S_IFCHR || type == CAS_TREE_S_IFBLK) {
         up.devmajor = e->devmajor;

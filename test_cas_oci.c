@@ -483,6 +483,42 @@ test_stats(void)
     cas_free(store);
 }
 
+/* A relative symlink target that climbs above the image root is refused;
+ * an in-root relative target and an absolute target are kept. */
+static void
+test_symlink_escape(void)
+{
+    struct cas *store = make_store("symesc");
+    struct cas_tree *ct = cas_tree_new(store);
+    struct cas_layer *L = cas_layer_new(ct, CAS_LAYER_FOLLOW_SYMLINKS);
+
+    struct ar bad = { 0 };
+
+    ar_header(&bad, "a/b/link", '2', 0777, "../../../etc");  /* escapes */
+    ar_end(&bad);
+
+    cas_layer_begin(L);
+    ASSERT_INT_EQ(apply(L, &bad, 0), CAS_ERR);
+
+    struct ar ok = { 0 };
+
+    ar_header(&ok, "a/b/rel", '2', 0777, "../c");            /* in-root */
+    ar_header(&ok, "abs", '2', 0777, "/usr/lib");            /* absolute */
+    ar_end(&ok);
+
+    char root[CAS_HASH_HEX + 1];
+
+    cas_layer_begin(L);
+    ASSERT_INT_EQ(apply(L, &ok, 0), CAS_OK);
+    ASSERT_INT_EQ(cas_layer_commit(L, root), CAS_OK);
+
+    cas_layer_free(L);
+    free(bad.buf);
+    free(ok.buf);
+    cas_tree_free(ct);
+    cas_free(store);
+}
+
 int
 main(void)
 {
@@ -498,6 +534,7 @@ main(void)
     RUN(test_hardlink);
     RUN(test_special_files);
     RUN(test_dotdot_rejected);
+    RUN(test_symlink_escape);
     RUN(test_stats);
     TEST_REPORT();
 }
