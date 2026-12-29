@@ -58,6 +58,21 @@ the previous minor where noted; a patch bump is fixes only.
   carried-forward objects from the pack it is rewriting, the subset writer
   draws them from the store's own `pack.dat`, so a subset built at a fresh
   path is complete whether the kept objects are loose or already packed.
+- `cas-oci`: `cas_oci_apply_layer` turns a tar stream into cas_layer
+  operations (cas-layer.md stage 3), the glue between cas-tar and
+  cas-layer. Under `CAS_OCI_WHITEOUTS` it decodes the overlay conventions
+  (a `.wh.NAME` entry deletes NAME, a `.wh..wh..opq` entry marks a
+  directory opaque); without the flag every member is an upsert, a plain
+  tarball import. It normalizes paths and refuses one that escapes the
+  root with "..", resolves hard links against the layer, and caps a single
+  file's size. Permission bits are masked to 0777, dropping setuid, setgid,
+  and sticky, which carry no meaning for a content-addressed tree. An
+  optional `cas_oci_stats` out-parameter accumulates per-kind counts (files,
+  dirs, links, devices, whiteouts, opaque, and the setuid, xattr, and
+  non-root members a consumer may want to report). Reading the image's JSON,
+  verifying digests and diff_ids, decompressing layers, selecting a platform,
+  and talking to a registry stay with the caller, which feeds already
+  decompressed bytes.
 
 ## 0.6.0 - 2026-12-24
 
