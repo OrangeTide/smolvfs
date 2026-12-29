@@ -18,6 +18,15 @@ the previous minor where noted; a patch bump is fixes only.
   The decoder requires the payload to be exactly one frame with no
   trailing bytes, the same whole-input guard the deflate codec carries.
   The encoder runs at level 19, overridable with `-DCAS_ZSTD_LEVEL=n`.
+- `cas_tree_resolve` walks a slash-separated path under a root tree to
+  the object it names, with the root as "/": it honours "." and "..",
+  follows symlinks (chroot-style, so an absolute target or ".." cannot
+  escape the tree), and stops before the final symlink under
+  `CAS_TREE_RESOLVE_NOFOLLOW`. It fills a `struct cas_tree_loc` with the
+  resolved hash, mode, owner, and mtime.
+- `cas_tree_readfile` reads the whole regular-file blob at a path under a
+  root tree into a malloc'd buffer, resolving the path (and a final
+  symlink) with `cas_tree_resolve`.
 
 ## 0.6.0 - 2026-12-24
 

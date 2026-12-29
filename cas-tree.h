@@ -110,6 +110,59 @@ cas_tree_lookup(struct cas_tree *ct, const char *tree_hash,
                 const char *name, struct cas_tree_entry *e_out);
 
 /****************************************************************
+ * Path resolution
+ ****************************************************************/
+
+/** A place resolved within a tree.  hash names the object; mode gives
+ *  its type and permissions; the rest is the stored owner and mtime.
+ *  The tree root has no entry describing itself, so a resolve that lands
+ *  on the root reports a synthetic directory: mode CAS_TREE_S_IFDIR with
+ *  0555 permissions, owner 0, and a zero mtime.
+ */
+struct cas_tree_loc {
+    char hash[CAS_HASH_HEX + 1];
+    int mode;
+    int uid;
+    int gid;
+    int64_t mtime_s;
+    int32_t mtime_ns;
+};
+
+/** Do not follow a symlink in the final path component (resolve the link
+ *  itself, like lstat); intermediate symlinks are still followed. */
+#define CAS_TREE_RESOLVE_NOFOLLOW 0x1
+
+/** Resolve a slash-separated path under root_hash to the object it names.
+ *
+ *  The served root is "/": a symlink whose target is absolute restarts
+ *  at root_hash, and ".." at the root stays at the root, so no path
+ *  escapes the tree (chroot semantics).  "." and ".." are honoured, and
+ *  symlinks are followed in every component except, under
+ *  CAS_TREE_RESOLVE_NOFOLLOW, the last.  An empty path or "/" resolves to
+ *  the root.
+ *
+ *  On success *out describes the resolved object.  Returns CAS_OK, or
+ *  CAS_ERR if a component is missing, a non-final component is not a
+ *  directory, a symlink dangles, symlinks nest deeper than the internal
+ *  limit, or the path or an expanded target is too long.
+ */
+int
+cas_tree_resolve(struct cas_tree *ct, const char *root_hash,
+                 const char *path, int flags, struct cas_tree_loc *out);
+
+/** Read the whole regular-file blob at path under root_hash into a fresh
+ *  malloc'd buffer.  Resolves the path with cas_tree_resolve (following a
+ *  final symlink).  On success *out holds the bytes and *len the length,
+ *  and the caller frees *out; an empty file yields *out NULL and *len 0.
+ *  Returns CAS_OK, or CAS_ERR if the path is missing or does not name a
+ *  regular file, and the matching CAS error on an allocation or read
+ *  failure.
+ */
+int
+cas_tree_readfile(struct cas_tree *ct, const char *root_hash,
+                  const char *path, void **out, size_t *len);
+
+/****************************************************************
  * Refs and log
  ****************************************************************/
 

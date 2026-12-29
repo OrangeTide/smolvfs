@@ -894,6 +894,204 @@ cas_tree_lookup(struct cas_tree *ct, const char *tree_hash,
 }
 
 /****************************************************************
+ * Path resolution
+ ****************************************************************/
+
+/*
+ * Resolving a path means walking directory objects from a root, following
+ * symlinks with the root as "/".  A tree object carries no parent pointer
+ * and the same subtree can sit at several paths, so ".." cannot be taken
+ * from a hash alone.  The walk keeps a stack of the frames from the root
+ * to the current position instead: a descent pushes, ".." pops, and the
+ * stack is the path, so a parent is always one pop away.
+ */
+
+#define RESOLVE_MAX_DEPTH 256    /* path component nesting limit */
+#define RESOLVE_LINK_MAX  40     /* symlink chase limit, as Linux ELOOP */
+#define RESOLVE_LINK_LEN  4096   /* longest symlink target, as on Linux */
+#define RESOLVE_PATH_MAX  4096   /* longest input path */
+#define RESOLVE_WORK      (RESOLVE_LINK_LEN + RESOLVE_PATH_MAX)
+
+struct resolve_frame {
+    char hash[CAS_HASH_HEX + 1];
+    int mode;
+    int uid;
+    int gid;
+    int64_t mtime_s;
+    int32_t mtime_ns;
+};
+
+/* Read a small blob (a symlink target) as a NUL-free C string. */
+static int
+read_link_target(struct cas_tree *ct, const char *hash,
+                 char *out, size_t cap)
+{
+    struct cas_file cf;
+
+    if (cas_open(ct->store, &cf, hash) != CAS_OK)
+        return CAS_ERR;
+
+    int ok = cf.len > 0 && cf.len < cap && !memchr(cf.data, '\0', cf.len);
+
+    if (ok) {
+        memcpy(out, cf.data, cf.len);
+        out[cf.len] = '\0';
+    }
+    cas_close(&cf);
+    return ok ? CAS_OK : CAS_ERR;
+}
+
+int
+cas_tree_resolve(struct cas_tree *ct, const char *root_hash,
+                 const char *path, int flags, struct cas_tree_loc *out)
+{
+    if (!ct || !root_hash || !path || !out)
+        return CAS_ERR;
+
+    char work[RESOLVE_WORK];
+
+    if (strlen(path) >= sizeof(work))
+        return CAS_ERR;
+    strcpy(work, path);
+
+    struct resolve_frame stack[RESOLVE_MAX_DEPTH];
+    int sp = 0;
+    int links = 0;
+
+    /* Frame 0 is the synthetic root directory: a tree root has no entry
+     * describing its own mode or owner. */
+    snprintf(stack[0].hash, sizeof(stack[0].hash), "%s", root_hash);
+    stack[0].mode = CAS_TREE_S_IFDIR | 0555;
+    stack[0].uid = 0;
+    stack[0].gid = 0;
+    stack[0].mtime_s = 0;
+    stack[0].mtime_ns = 0;
+
+    char *p = work;
+
+    for (;;) {
+        while (*p == '/')
+            p++;
+        if (!*p)
+            break;
+
+        char *comp = p;
+
+        while (*p && *p != '/')
+            p++;
+        if (*p)
+            *p++ = '\0';
+        while (*p == '/')
+            p++;
+
+        int more = *p != '\0';
+
+        if (strcmp(comp, ".") == 0)
+            continue;
+        if (strcmp(comp, "..") == 0) {
+            if (sp > 0)
+                sp--;
+            continue;
+        }
+
+        /* The current position must be a directory to look inside it. */
+        if ((stack[sp].mode & CAS_TREE_S_IFMT) != CAS_TREE_S_IFDIR)
+            return CAS_ERR;
+
+        struct cas_tree_entry e;
+
+        if (cas_tree_lookup(ct, stack[sp].hash, comp, &e) != CAS_OK)
+            return CAS_ERR;
+
+        int is_link = (e.mode & CAS_TREE_S_IFMT) == CAS_TREE_S_IFLNK;
+        int follow_last = !(flags & CAS_TREE_RESOLVE_NOFOLLOW);
+
+        if (is_link && (more || follow_last)) {
+            /* Put the link target in front of the unconsumed path and carry
+             * on from the directory holding the link, or from the root when
+             * the target is absolute, so nothing escapes the tree. */
+            char target[RESOLVE_LINK_LEN];
+
+            if (++links > RESOLVE_LINK_MAX
+                || read_link_target(ct, e.hash, target,
+                                    sizeof(target)) != CAS_OK)
+                return CAS_ERR;
+
+            size_t tl = strlen(target), rl = strlen(p);
+
+            if (tl + 1 + rl >= sizeof(work))
+                return CAS_ERR;
+            memmove(work + tl + 1, p, rl + 1);
+            memcpy(work, target, tl);
+            work[tl] = '/';
+            p = work;
+            if (target[0] == '/')
+                sp = 0;
+            continue;
+        }
+
+        if (sp + 1 >= RESOLVE_MAX_DEPTH)
+            return CAS_ERR;
+        sp++;
+        memcpy(stack[sp].hash, e.hash, sizeof(stack[sp].hash));
+        stack[sp].mode = e.mode;
+        stack[sp].uid = e.uid;
+        stack[sp].gid = e.gid;
+        stack[sp].mtime_s = e.mtime_s;
+        stack[sp].mtime_ns = e.mtime_ns;
+    }
+
+    memcpy(out->hash, stack[sp].hash, sizeof(out->hash));
+    out->mode = stack[sp].mode;
+    out->uid = stack[sp].uid;
+    out->gid = stack[sp].gid;
+    out->mtime_s = stack[sp].mtime_s;
+    out->mtime_ns = stack[sp].mtime_ns;
+    return CAS_OK;
+}
+
+int
+cas_tree_readfile(struct cas_tree *ct, const char *root_hash,
+                  const char *path, void **out, size_t *len)
+{
+    if (!out || !len)
+        return CAS_ERR;
+    *out = NULL;
+    *len = 0;
+
+    struct cas_tree_loc loc;
+    int rc = cas_tree_resolve(ct, root_hash, path, 0, &loc);
+
+    if (rc != CAS_OK)
+        return rc;
+    if ((loc.mode & CAS_TREE_S_IFMT) != CAS_TREE_S_IFREG)
+        return CAS_ERR;
+
+    struct cas_file cf;
+
+    rc = cas_open(ct->store, &cf, loc.hash);
+    if (rc != CAS_OK)
+        return rc;
+
+    if (cf.len == 0) {
+        cas_close(&cf);
+        return CAS_OK;
+    }
+
+    void *buf = malloc(cf.len);
+
+    if (!buf) {
+        cas_close(&cf);
+        return CAS_ENOMEM;
+    }
+    memcpy(buf, cf.data, cf.len);
+    *out = buf;
+    *len = cf.len;
+    cas_close(&cf);
+    return CAS_OK;
+}
+
+/****************************************************************
  * Ref helpers
  ****************************************************************/
 

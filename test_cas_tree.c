@@ -3040,6 +3040,157 @@ test_dir_add_rejects_dot_names(void)
 }
 
 /****************************************************************
+ * Path resolution
+ ****************************************************************/
+
+/* Add one entry to a directory under construction. */
+static void
+add_entry(struct cas_tree_dir *dir, const char *name, int mode,
+          const char *hash)
+{
+    struct cas_tree_entry e = {
+        .mode = mode,
+        .uid = 0,
+        .gid = 0,
+        .mtime_s = 1700000000LL,
+        .mtime_ns = 0,
+    };
+
+    memcpy(e.hash, hash, CAS_HASH_HEX + 1);
+    strcpy(e.name, name);
+    ASSERT_INT_EQ(cas_tree_dir_add(dir, &e), CAS_OK);
+}
+
+/* Store a blob and keep its hash; a symlink's "blob" is its target text. */
+static void
+put_blob(struct cas *store, const char *data, char *hash_out)
+{
+    ASSERT_INT_EQ(cas_put(store, data, strlen(data), hash_out), CAS_OK);
+}
+
+static void
+test_resolve(void)
+{
+    struct cas *store = make_store("resolve");
+    struct cas_tree *ct = cas_tree_new(store);
+
+    ASSERT(ct != NULL);
+
+    /* Blobs: a file, and the targets of several symlinks. */
+    char file_h[CAS_HASH_HEX + 1];
+    char rel_h[CAS_HASH_HEX + 1], abs_h[CAS_HASH_HEX + 1];
+    char dead_h[CAS_HASH_HEX + 1];
+    char la_h[CAS_HASH_HEX + 1], lb_h[CAS_HASH_HEX + 1];
+
+    put_blob(store, "hello", file_h);
+    put_blob(store, "file.txt", rel_h);        /* rel -> file.txt */
+    put_blob(store, "/sub/file.txt", abs_h);   /* abs -> /sub/file.txt */
+    put_blob(store, "nowhere", dead_h);        /* dangling */
+    put_blob(store, "loopb", la_h);            /* loopa -> loopb */
+    put_blob(store, "loopa", lb_h);            /* loopb -> loopa */
+
+    /* The subdirectory. */
+    struct cas_tree_dir sub;
+
+    cas_tree_dir_init(&sub);
+    add_entry(&sub, "file.txt", CAS_TREE_S_IFREG | 0644, file_h);
+    add_entry(&sub, "rel", CAS_TREE_S_IFLNK | 0777, rel_h);
+    add_entry(&sub, "abs", CAS_TREE_S_IFLNK | 0777, abs_h);
+    add_entry(&sub, "dead", CAS_TREE_S_IFLNK | 0777, dead_h);
+    add_entry(&sub, "loopa", CAS_TREE_S_IFLNK | 0777, la_h);
+    add_entry(&sub, "loopb", CAS_TREE_S_IFLNK | 0777, lb_h);
+
+    char sub_h[CAS_HASH_HEX + 1];
+
+    ASSERT_INT_EQ(cas_tree_store(ct, &sub, sub_h), CAS_OK);
+
+    /* The root, holding the subdirectory. */
+    struct cas_tree_dir root;
+
+    cas_tree_dir_init(&root);
+    add_entry(&root, "sub", CAS_TREE_S_IFDIR | 0755, sub_h);
+
+    char root_h[CAS_HASH_HEX + 1];
+
+    ASSERT_INT_EQ(cas_tree_store(ct, &root, root_h), CAS_OK);
+
+    struct cas_tree_loc loc;
+
+    /* A plain file. */
+    ASSERT_INT_EQ(cas_tree_resolve(ct, root_h, "sub/file.txt", 0, &loc),
+                  CAS_OK);
+    ASSERT((loc.mode & CAS_TREE_S_IFMT) == CAS_TREE_S_IFREG);
+    ASSERT_STR_EQ(loc.hash, file_h);
+
+    /* A leading slash and "." are accepted. */
+    ASSERT_INT_EQ(cas_tree_resolve(ct, root_h, "/sub/./file.txt", 0, &loc),
+                  CAS_OK);
+    ASSERT_STR_EQ(loc.hash, file_h);
+
+    /* A relative symlink resolves to its target. */
+    ASSERT_INT_EQ(cas_tree_resolve(ct, root_h, "sub/rel", 0, &loc),
+                  CAS_OK);
+    ASSERT_STR_EQ(loc.hash, file_h);
+
+    /* An absolute symlink restarts at the served root. */
+    ASSERT_INT_EQ(cas_tree_resolve(ct, root_h, "sub/abs", 0, &loc),
+                  CAS_OK);
+    ASSERT_STR_EQ(loc.hash, file_h);
+
+    /* NOFOLLOW reports the link itself, not its target. */
+    ASSERT_INT_EQ(cas_tree_resolve(ct, root_h, "sub/rel",
+                                   CAS_TREE_RESOLVE_NOFOLLOW, &loc), CAS_OK);
+    ASSERT((loc.mode & CAS_TREE_S_IFMT) == CAS_TREE_S_IFLNK);
+
+    /* The empty path and "/" resolve to the synthetic root. */
+    ASSERT_INT_EQ(cas_tree_resolve(ct, root_h, "", 0, &loc), CAS_OK);
+    ASSERT((loc.mode & CAS_TREE_S_IFMT) == CAS_TREE_S_IFDIR);
+    ASSERT_STR_EQ(loc.hash, root_h);
+    ASSERT_INT_EQ(cas_tree_resolve(ct, root_h, "/", 0, &loc), CAS_OK);
+    ASSERT_STR_EQ(loc.hash, root_h);
+
+    /* ".." is honoured and clamped at the root. */
+    ASSERT_INT_EQ(cas_tree_resolve(ct, root_h, "sub/..", 0, &loc), CAS_OK);
+    ASSERT_STR_EQ(loc.hash, root_h);
+    ASSERT_INT_EQ(cas_tree_resolve(ct, root_h, "sub/../../..", 0, &loc),
+                  CAS_OK);
+    ASSERT_STR_EQ(loc.hash, root_h);
+    ASSERT_INT_EQ(cas_tree_resolve(ct, root_h, "sub/../sub/file.txt", 0,
+                                   &loc), CAS_OK);
+    ASSERT_STR_EQ(loc.hash, file_h);
+
+    /* A missing name, a dangling link, and a symlink loop all fail. */
+    ASSERT_INT_EQ(cas_tree_resolve(ct, root_h, "sub/missing", 0, &loc),
+                  CAS_ERR);
+    ASSERT_INT_EQ(cas_tree_resolve(ct, root_h, "sub/dead", 0, &loc),
+                  CAS_ERR);
+    ASSERT_INT_EQ(cas_tree_resolve(ct, root_h, "sub/loopa", 0, &loc),
+                  CAS_ERR);
+
+    /* A non-directory in a non-final position is ENOTDIR, not a descent. */
+    ASSERT_INT_EQ(cas_tree_resolve(ct, root_h, "sub/file.txt/x", 0, &loc),
+                  CAS_ERR);
+
+    /* readfile returns the bytes of a regular file and rejects a dir. */
+    void *buf = NULL;
+    size_t len = 0;
+
+    ASSERT_INT_EQ(cas_tree_readfile(ct, root_h, "sub/rel", &buf, &len),
+                  CAS_OK);
+    ASSERT_INT_EQ((int)len, 5);
+    ASSERT(buf && memcmp(buf, "hello", 5) == 0);
+    free(buf);
+
+    ASSERT_INT_EQ(cas_tree_readfile(ct, root_h, "sub", &buf, &len),
+                  CAS_ERR);
+
+    cas_tree_dir_free(&sub);
+    cas_tree_dir_free(&root);
+    cas_tree_free(ct);
+    cas_free(store);
+}
+
+/****************************************************************
  * Main
  ****************************************************************/
 
@@ -3064,6 +3215,7 @@ main(void)
     RUN(test_dir_add_rejects_dot_names);
     RUN(test_tree_load_rejects_nonhex_entry_hash);
     RUN(test_tree_load_rejects_short_entry_line);
+    RUN(test_resolve);
     RUN(test_fsck_rejects_overdeep_tree);
     RUN(test_gc_rejects_overdeep_tree);
     RUN(test_reclaim_verified_keeps_corrupt_htree);
